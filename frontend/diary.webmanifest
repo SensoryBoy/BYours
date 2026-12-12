@@ -1,0 +1,9 @@
+{
+  "name": "恋爱日记手册",
+  "short_name": "恋爱日记",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff9ef",
+  "theme_color": "#795340",
+  "icons": [{"src": "/diary.svg", "sizes": "any", "type": "image/svg+xml"}]
+}

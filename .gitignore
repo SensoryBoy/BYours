@@ -1,0 +1,15 @@
+/private/
+client_secret*.json
+密码锁.txt
+/.site-source/
+/.wrangler/
+/.data/
+/.cf-assets/
+/dist/
+/archive/
+/design/蓝版/
+/frontend/sample-photos.png
+.env
+.env.*
+.dev.vars
+.dev.vars.*

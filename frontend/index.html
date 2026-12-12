@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>恋爱日记手册</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="manifest" href="diary.webmanifest">
+  <link rel="icon" href="diary.svg">
+  <script src="script.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <span class="brand">恋爱日记手册</span>
+    <nav class="nav" aria-label="日记本">
+      <button id="shared" type="button" aria-current="page">共享故事</button>
+      <button id="private" type="button">我的日记</button>
+    </nav>
+    <div class="header-actions">
+      <button id="account-button" type="button">登录</button>
+      <button id="invite-button" type="button" hidden>邀请</button>
+      <button id="write" class="primary" type="button">写日记</button>
+    </div>
+  </header>
+  <main class="layout">
+    <section class="story" aria-labelledby="story-title">
+      <div class="story-heading">
+        <h1 id="story-title">我们的故事线</h1>
+        <select id="year" class="year" aria-label="年份"></select>
+      </div>
+      <div class="appearance">
+        <span class="fabric">编织麻绳</span>
+        <button id="drive-connect" type="button" hidden>连接 Google Drive</button>
+        <button id="background-button" type="button" hidden>更换背景</button>
+        <input id="background-file" type="file" accept="image/*" hidden>
+        <select id="background-fit" aria-label="背景适配" hidden><option value="contain">完整显示</option><option value="cover">铺满画布</option></select>
+        <label id="opacity-control" hidden>图片不透明度 <input id="opacity" type="range" min="0" max="100" value="24"><output id="opacity-value">24%</output></label>
+        <span id="demo-label" class="hint">示例日记</span>
+      </div>
+      <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
+      <div class="story-scroll" tabindex="0" aria-label="故事时间线">
+        <div id="stage" class="stage">
+          <canvas id="ropes" aria-hidden="true"></canvas>
+        </div>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </section>
+    <aside class="reader" aria-label="日记详情">
+      <div class="reader-top"><span>日记详情</span><button id="edit" type="button" hidden>编辑</button></div>
+      <h2 id="detail-title"></h2>
+      <p id="detail-meta"></p>
+      <div id="detail-mood" class="detail-mood"></div>
+      <div class="detail-photo photo-art" id="detail-photo" role="img"></div>
+      <video id="detail-video" controls playsinline preload="metadata" hidden></video>
+      <div id="detail-body"></div>
+      <div id="meeting-controls" class="meeting-controls" hidden></div>
+    </aside>
+  </main>
+  <dialog id="account-dialog">
+    <form id="account-form">
+      <h2 id="account-title">登录日记本</h2>
+      <label id="join-field" hidden>邀请码<input name="code" autocomplete="one-time-code"></label>
+      <label id="setup-field" hidden>站点创建口令<input name="setupCode" type="password" autocomplete="off"></label>
+      <label>昵称<input name="name" required maxlength="32" autocomplete="username"></label>
+      <label>密码<input name="password" required type="password" autocomplete="current-password" minlength="8" maxlength="128"></label>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" data-close>取消</button><button id="account-mode" type="button">使用邀请码</button><button class="primary" type="submit" id="account-submit">登录</button></div>
+    </form>
+  </dialog>
+  <dialog id="entry-dialog">
+    <form id="entry-form">
+      <h2 id="entry-heading">写日记</h2>
+      <div class="form-row">
+        <label>日期<input name="date" required type="date"></label>
+        <label>日记本<select name="scope"><option value="private">我的日记 · 只有我能看</option><option value="shared">共享故事 · 成员可见</option></select></label>
+      </div>
+      <label>标题<input name="title" required maxlength="100"></label>
+      <label>正文<textarea name="body" required rows="5" maxlength="12000"></textarea></label>
+      <fieldset><legend>心情</legend><div id="editor-moods" class="moods"></div></fieldset>
+      <div class="stickers"><span>我的表情包</span><div id="editor-stickers"></div><button id="sticker-button" type="button">添加表情包</button><input id="sticker-file" type="file" accept="image/*" hidden></div>
+      <label><span id="attachment-label">日记封面</span><input name="photo" type="file" accept="image/*"></label>
+      <p class="hint" id="storage-hint" hidden></p>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions"><button id="delete-entry" type="button" hidden>删除</button><button type="button" data-close>取消</button><button class="primary" type="submit">保存日记</button></div>
+    </form>
+  </dialog>
+  <dialog id="invite-dialog">
+    <h2>邀请成员</h2>
+    <p>邀请码只能使用一次。把网站地址和邀请码发给你要邀请的人。</p>
+    <p id="invite-code" class="invite-code"></p>
+    <div class="dialog-actions"><button type="button" data-close>关闭</button></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,739 @@
+'use strict';
+
+const byId = id => document.getElementById(id);
+const stage = byId('stage');
+const canvas = byId('ropes');
+const ctx = canvas.getContext('2d');
+const storyWidth = 1020;
+const ropeLeft = 138;
+const ropeRight = 1000;
+const laneHeight = 260;
+const defaultAppearance = { background: null, opacity: 24, fit: 'contain' };
+const moods = new Map(Object.entries({
+  笑脸: '😄', 哭哭: '😢', 烦恼: '😣', 无聊: '😑',
+  生气: '😠', 平静: '😌', 惊喜: '😮', 想念: '🥹'
+}));
+const demoMembers = [{ id: 'xm', name: '小满' }, { id: 'ay', name: '阿屿' }, { id: 'll', name: '林林' }];
+const examples = [
+  ['cafe', 'xm', '09-06', '又在这家咖啡馆见面了', '笑脸', [222,269,192,151], '两只不同的杯子。我记得你上次也挑了这张靠窗的桌子。'],
+  ['rain', 'xm', '10-18', '雨停以前', '平静', [493,271,193,153], '我们在站牌下等了很久。上车以后，车窗上的水珠一直往后跑。\n阿屿把耳机分给我一只。歌放完了，雨还没停。', [1047,290,517,366]],
+  ['film', 'xm', '12-05', '今年最后一场电影', '烦恼', [765,270,197,151], '票根折了一个小角，夹回日记本里。'],
+  ['train', 'ay', '09-21', '去邻市的路上', '想念', [244,563,200,126], '车窗外的天很干净。想把这段路拍给你。'],
+  ['street', 'ay', '10-18', '下雨也很开心', '哭哭', [533,563,199,126], '等车时雨打进伞里了。小满看见我湿掉的袖子，笑了好一会儿。'],
+  ['flowers', 'll', '09-29', '路过花市', '惊喜', [295,822,196,118], '买了一束小花，插在喝完的汽水瓶里。'],
+  ['noodles', 'll', '11-23', '又去了那家牛肉面', '笑脸', [628,821,200,119], '老板还记得我上次说少一点辣。']
+].map(([id, authorId, date, title, mood, crop, body, largeCrop]) =>
+  ({ id, authorId, date: '2026-' + date, title, mood, crop, largeCrop, body, scope: 'shared' }));
+
+let state = { user: null, needsSetup: false };
+let scope = 'shared';
+let year = '2026';
+let selectedId = 'rain';
+let demoLinks = [];
+let layout = { lanes: [], points: [], width: storyWidth, height: 790, right: ropeRight };
+let renderedEntries = new Map();
+let renderedFasteners = [];
+let drag = null;
+let skipClick;
+let accountMode = 'login';
+let editing;
+let editorMood = '平静';
+let editorSticker = null;
+let scale = 1;
+let busyLink = false;
+
+function element(tag, className, label) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (label !== undefined) node.textContent = label;
+  if (tag === 'button') node.type = 'button';
+  return node;
+}
+
+function inform(message) {
+  byId('status').textContent = message;
+}
+
+async function api(path, method = 'GET', body) {
+  const response = await fetch('/api/' + path, {
+    method,
+    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+    body: method === 'GET' ? undefined : JSON.stringify(body ?? {})
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || '操作暂未完成，请重试。');
+  return data;
+}
+
+function currentDate() {
+  const date = new Date();
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('-');
+}
+
+async function refresh() {
+  state = await api('state');
+  redraw();
+}
+
+function photoArt(node, entry, large = false) {
+  node.style.backgroundImage = '';
+  node.style.backgroundSize = '';
+  node.style.backgroundPosition = '';
+  if (entry.photo) {
+    const path = !large && entry.photo.startsWith('/api/media/') ? entry.photo + '/thumb' : entry.photo;
+    node.style.backgroundImage = 'url("' + path + '")';
+    node.style.backgroundSize = 'cover';
+    node.style.backgroundPosition = 'center';
+  } else if (entry.crop) {
+    const [x, y, width, height] = large && entry.largeCrop ? entry.largeCrop : entry.crop;
+    node.style.backgroundImage = 'url("sample-photos.png")';
+    node.style.backgroundSize = `${1586 / width * 100}% ${992 / height * 100}%`;
+    node.style.backgroundPosition = `${x / (1586 - width) * 100}% ${y / (992 - height) * 100}%`;
+  }
+}
+
+function moodFace(entry) {
+  if (entry.sticker) {
+    const image = element('img');
+    image.src = entry.sticker;
+    image.alt = '';
+    return image;
+  }
+  return element('span', 'face', moods.get(entry.mood) || '😌');
+}
+
+function availableEntries() {
+  return (state.user ? state.entries : examples).filter(entry => entry.scope === scope);
+}
+
+function links() {
+  return state.user ? state.links : demoLinks;
+}
+
+function linkFor(id) {
+  return links().find(link => link.first === id || link.second === id);
+}
+
+function canLink(entry, other) {
+  return other && scope === 'shared' && entry.authorId !== other.authorId &&
+    entry.date === other.date && !linkFor(entry.id) && !linkFor(other.id) &&
+    (!state.user || [entry.authorId, other.authorId].includes(state.user.id));
+}
+
+function canUnlink(link) {
+  return !state.user || state.entries.some(entry =>
+    [link.first, link.second].includes(entry.id) && entry.authorId === state.user.id);
+}
+
+function entryById(id) {
+  return availableEntries().find(entry => entry.id === id);
+}
+
+function applyAppearance() {
+  const appearance = state.appearance || defaultAppearance;
+  stage.style.setProperty('--background-image', appearance.background ? `url("${appearance.background}")` : 'none');
+  stage.style.setProperty('--background-opacity', appearance.opacity / 100);
+  stage.style.setProperty('--background-fit', appearance.fit);
+  byId('opacity').value = appearance.opacity;
+  byId('opacity-value').textContent = appearance.opacity + '%';
+  byId('background-fit').value = appearance.fit;
+}
+
+function redraw() {
+  const signedIn = Boolean(state.user);
+  for (const id of ['background-button', 'background-fit', 'opacity-control']) byId(id).hidden = !signedIn;
+  byId('demo-label').hidden = signedIn;
+  byId('invite-button').hidden = !state.user?.owner;
+  byId('drive-connect').hidden = !state.user?.owner || !state.mediaEnabled;
+  byId('drive-connect').textContent = state.driveConnected ? '重新连接 Google Drive' : '连接 Google Drive';
+  byId('account-button').textContent = signedIn ? '退出 · ' + state.user.name : (state.needsSetup ? '创建日记本' : '登录');
+  byId('shared').toggleAttribute('aria-current', scope === 'shared');
+  byId('private').toggleAttribute('aria-current', scope === 'private');
+  (scope === 'shared' ? byId('shared') : byId('private')).setAttribute('aria-current', 'page');
+  byId('story-title').textContent = scope === 'shared' ? '我们的故事线' : '我的故事线';
+  byId('drag-hint').hidden = scope !== 'shared';
+  applyAppearance();
+
+  const entries = availableEntries();
+  const years = [...new Set(entries.map(entry => entry.date.slice(0, 4)))].sort().reverse();
+  if (!years.includes(year)) year = years[0] || currentDate().slice(0, 4);
+  byId('year').replaceChildren(...(years.length ? years : [year]).map(value => {
+    const option = element('option', '', value + ' 年');
+    option.value = value;
+    option.selected = value === year;
+    return option;
+  }));
+  const visible = entries.filter(entry => entry.date.startsWith(year + '-'));
+  if (!visible.some(entry => entry.id === selectedId)) selectedId = visible[0]?.id;
+  const members = state.user ? (scope === 'private' ? [state.user] : state.members) : demoMembers;
+  const days = [...new Set(visible.map(entry => entry.date))].sort();
+  const width = Math.max(storyWidth, days.length * 166 + 330);
+  const height = Math.max(460, members.length * laneHeight + 12);
+  const lanes = members.map((member, index) => ({ ...member, y: 75 + laneHeight * index, index }));
+  const points = visible.map(entry => {
+    const lane = lanes.find(item => item.id === entry.authorId);
+    const dayX = 307 + (width - 462) * (days.indexOf(entry.date) / Math.max(1, days.length - 1));
+    const same = visible.filter(item => item.authorId === entry.authorId && item.date === entry.date);
+    const x = dayX + (same.indexOf(entry) - (same.length - 1) / 2) * Math.min(110, 155 / Math.max(1, same.length - 1));
+    return { entry, lane, x, y: baseY(lane, x) };
+  });
+  layout = { lanes, points, width, height, right: width - 20 };
+  stage.style.minWidth = Math.max(645, Math.round(width * .63)) + 'px';
+  stage.style.aspectRatio = width + ' / ' + height;
+  stage.replaceChildren(canvas);
+  renderedEntries = new Map();
+  for (const lane of lanes) {
+    const label = element('div', 'author');
+    label.append(element('span', 'avatar', lane.name.slice(0, 1)), element('span', '', lane.name));
+    lane.label = label;
+    stage.append(label);
+  }
+  for (const point of points) addEntry(point);
+  renderedFasteners = links().map(link => {
+    const pair = [link.first, link.second].map(id => points.find(point => point.entry.id === id));
+    if (pair.includes(undefined)) return null;
+    const node = makeFastener(pair[0].entry.date.slice(5).replace('-', '.') + ' · 见面');
+    node.dataset.link = link.id;
+    node.addEventListener('click', () => openEntry(selectedId === link.first ? link.second : link.first, true));
+    stage.append(node);
+    return { link, pair: pair.sort((a, b) => a.lane.index - b.lane.index), node };
+  }).filter(Boolean);
+  if (visible.length === 0) {
+    stage.append(element('p', 'empty-story', '写下第一篇日记，让照片挂上故事线。'));
+  }
+  draw();
+  showReader();
+}
+
+function addEntry(point) {
+  const { entry } = point;
+  const node = element('div', 'entry');
+  node.dataset.entry = entry.id;
+  const date = element('time', 'date', entry.date.slice(5).replace('-', '.'));
+  date.dateTime = entry.date;
+  const mood = element('button', 'mood');
+  mood.setAttribute('aria-label', point.lane.name + ' ' + date.textContent + ' ' + entry.mood);
+  mood.append(moodFace(entry));
+  mood.addEventListener('pointerdown', event => beginDrag(event, point));
+  mood.addEventListener('click', event => {
+    if (event.detail && skipClick === entry.id) return;
+    openEntry(entry.id, true);
+  });
+  const cover = element('button', 'cover');
+  const art = element('span', 'photo-art');
+  art.hidden = !entry.photo && !entry.crop;
+  photoArt(art, entry);
+  cover.append(art, element('span', 'caption', entry.title));
+  cover.addEventListener('click', () => openEntry(entry.id, true));
+  node.append(date, mood, element('span', 'clip'), cover);
+  stage.append(node);
+  renderedEntries.set(entry.id, node);
+}
+
+function makeFastener(label) {
+  const node = element('button', 'fastener');
+  node.setAttribute('aria-label', label + '，切换见面日记');
+  node.append(element('span', 'button-holes'), element('span', 'fastener-label', label));
+  return node;
+}
+
+function openEntry(id, reveal = false) {
+  selectedId = id;
+  for (const [key, node] of renderedEntries) node.classList.toggle('is-active', key === id);
+  showReader();
+  if (reveal && matchMedia('(max-width: 790px)').matches) {
+    document.querySelector('.reader').scrollIntoView({ block: 'start' });
+  }
+}
+
+function showReader() {
+  const entry = entryById(selectedId);
+  const member = layout.lanes.find(lane => lane.id === entry?.authorId);
+  byId('detail-title').textContent = entry?.title ?? '还没有日记';
+  byId('detail-meta').textContent = entry ? [member.name, entry.date, entry.scope === 'private' ? '仅自己可见' : '共享成员可见'].join(' · ') : '';
+  byId('detail-mood').textContent = entry ? (moods.get(entry.mood) || '😌') + ' ' + entry.mood : '';
+  byId('edit').hidden = !state.user || entry?.authorId !== state.user.id;
+  const photo = byId('detail-photo');
+  const video = byId('detail-video');
+  const movie = entry?.photoMime?.startsWith('video/');
+  video.hidden = !movie;
+  if (movie) {
+    if (video.getAttribute('src') !== entry.photo) video.src = entry.photo;
+  } else if (video.hasAttribute('src')) {
+    video.removeAttribute('src');
+    video.load();
+  }
+  photo.hidden = movie || (!entry?.photo && !entry?.crop);
+  photo.style.backgroundImage = '';
+  if (entry && !movie) {
+    photoArt(photo, entry, true);
+    photo.setAttribute('aria-label', entry.title + '的封面');
+  }
+  byId('detail-body').replaceChildren(...(entry?.body ? entry.body.split(/\r?\n/) : []).map(text => element('p', '', text)));
+  const controls = byId('meeting-controls');
+  controls.replaceChildren();
+  controls.hidden = true;
+  if (!entry) return;
+  const link = linkFor(entry.id);
+  if (link) {
+    controls.hidden = false;
+    controls.append(element('span', '', entry.date.slice(5).replace('-', '.') + ' · 见面'));
+    for (const id of [link.first, link.second]) {
+      const peer = entryById(id);
+      const button = element('button', '', layout.lanes.find(lane => lane.id === peer.authorId).name);
+      button.setAttribute('aria-pressed', String(id === entry.id));
+      button.addEventListener('click', () => openEntry(id));
+      controls.append(button);
+    }
+    if (canUnlink(link)) {
+      const unlink = element('button', '', '解开纽扣');
+      unlink.id = 'unlink';
+      unlink.addEventListener('click', () => updateLink(link));
+      controls.append(unlink);
+    }
+  } else {
+    for (const peer of availableEntries().filter(other => canLink(entry, other))) {
+      controls.hidden = false;
+      const person = layout.lanes.find(lane => lane.id === peer.authorId).name;
+      const attach = element('button', '', '与' + person + '扣在一起');
+      attach.addEventListener('click', () => updateLink(null, entry.id, peer.id));
+      controls.append(attach);
+    }
+  }
+}
+
+function baseY(lane, x) {
+  return lane.y + Math.sin((x - ropeLeft) / 81 + lane.index * 1.3) * 8;
+}
+
+function bounds(point) {
+  const peers = layout.points.filter(other => other.lane === point.lane && other !== point);
+  const previous = Math.max(ropeLeft, ...peers.filter(other => other.x < point.x).map(other => other.x + 22));
+  const next = Math.min(layout.right, ...peers.filter(other => other.x > point.x).map(other => other.x - 22));
+  return [Math.min(previous, point.x - 1), Math.max(next, point.x + 1)];
+}
+
+function smoothOffset(lane, x, knots) {
+  let offset = 0;
+  for (const knot of knots) {
+    const { left, right, control } = knot;
+    if (x < left || x > right) continue;
+    const points = [{ x: left, y: baseY(lane, left) }, ...control, { x: right, y: baseY(lane, right) }];
+    const rightIndex = points.findIndex(point => point.x >= x);
+    if (rightIndex < 1) continue;
+    const a = points[rightIndex - 1];
+    const b = points[rightIndex];
+    const t = (x - a.x) / (b.x - a.x);
+    const ease = t * t * (3 - 2 * t);
+    offset += (a.y - baseY(lane, a.x)) * (1 - ease) + (b.y - baseY(lane, b.x)) * ease;
+  }
+  return offset;
+}
+
+function draw() {
+  const ratio = devicePixelRatio || 1;
+  const { width, height, right, lanes, points } = layout;
+  scale = stage.clientWidth / width;
+  const pixelWidth = Math.round(stage.clientWidth * ratio);
+  const pixelHeight = Math.round(stage.clientHeight * ratio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  ctx.setTransform(scale * ratio, 0, 0, scale * ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const positions = new Map();
+  const bends = new Map(lanes.map(lane => [lane, []]));
+  function move(point, position, extra) {
+    const [left, right] = bounds(point);
+    const control = [position, ...(extra ? [extra] : [])].sort((a, b) => a.x - b.x);
+    bends.get(point.lane).push({ left, right, control });
+    positions.set(point.entry.id, position);
+  }
+  const activeFasteners = [...renderedFasteners];
+  if (drag?.target) activeFasteners.push({ pair: [drag.point, drag.target].sort((a, b) => a.lane.index - b.lane.index), node: drag.preview });
+  for (const { pair: [a, b], node } of activeFasteners) {
+    const [leftA, rightA] = bounds(a);
+    const [leftB, rightB] = bounds(b);
+    const center = Math.max(Math.max(leftA, leftB) + 18, Math.min(Math.min(rightA, rightB) - 18, (a.x + b.x) / 2));
+    const middle = (a.y + b.y) / 2;
+    const leftMood = Math.max(leftA + 2, center - 112);
+    const rightMood = Math.min(rightB - 2, center + 112);
+    move(a, { x: leftMood, y: middle - 42 }, { x: center, y: middle - 7 });
+    move(b, { x: rightMood, y: middle + 42 }, { x: center, y: middle + 7 });
+    node.style.left = center * scale + 'px';
+    node.style.top = middle * scale + 'px';
+  }
+  if (drag?.moved && !drag.target) {
+    const [left, right] = bounds(drag.point);
+    move(drag.point, { x: Math.max(left + 1, Math.min(right - 1, drag.x)), y: drag.y });
+  }
+  for (const lane of lanes) {
+    lane.label.style.left = '6px';
+    lane.label.style.top = baseY(lane, ropeLeft) * scale + 'px';
+    drawRope(lane, right, bends.get(lane));
+  }
+  for (const point of points) {
+    const node = renderedEntries.get(point.entry.id);
+    const position = positions.get(point.entry.id) || point;
+    node.style.left = position.x * scale + 'px';
+    node.style.top = position.y * scale - 21 + 'px';
+    node.classList.toggle('is-active', point.entry.id === selectedId);
+    node.classList.toggle('is-dragging', Boolean(drag?.moved && drag.point === point));
+    node.classList.toggle('is-target', drag?.target === point);
+  }
+}
+
+function drawRope(lane, right, bends) {
+  const ropeY = x => baseY(lane, x) + smoothOffset(lane, x, bends);
+  const colors = [['#986448', '#d5a773', '#f1cf9b'], ['#79794e', '#afaa74', '#e2d5a5'], ['#86684d', '#c4a178', '#ecd4ae']];
+  const [edge, middle, highlight] = colors[lane.index % colors.length];
+  ctx.beginPath();
+  ctx.moveTo(ropeLeft, ropeY(ropeLeft));
+  for (let x = ropeLeft + 2; x < right; x += 2) ctx.lineTo(x, ropeY(x));
+  ctx.lineTo(right, ropeY(right));
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = edge;
+  ctx.stroke();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = middle;
+  ctx.stroke();
+  ctx.beginPath();
+  for (let x = ropeLeft + 4; x < right - 3; x += 6) {
+    ctx.moveTo(x - 2, ropeY(x - 2) - 2);
+    ctx.lineTo(x + 2, ropeY(x + 2) + 2);
+  }
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = highlight;
+  ctx.stroke();
+  for (const x of [ropeLeft, right]) {
+    ctx.beginPath();
+    ctx.arc(x, ropeY(x), 6, 0, Math.PI * 2);
+    ctx.fillStyle = edge;
+    ctx.fill();
+  }
+}
+
+function beginDrag(event, point) {
+  skipClick = null;
+  if (event.button !== 0 || !layout.points.some(other => canLink(point.entry, other.entry))) return;
+  event.currentTarget.setPointerCapture(event.pointerId);
+  drag = { point, startX: event.clientX, startY: event.clientY, pointerId: event.pointerId };
+}
+
+function moveDrag(event) {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+  drag.moved = true;
+  const rect = stage.getBoundingClientRect();
+  drag.x = (event.clientX - rect.left) / scale;
+  drag.y = Math.max(25, Math.min(layout.height - 120, (event.clientY - rect.top) / scale));
+  drag.target = layout.points.find(point => canLink(drag.point.entry, point.entry) &&
+    Math.hypot((point.x - drag.x) * scale, (point.y - drag.y) * scale) <= 45);
+  if (drag.target && !drag.preview) {
+    drag.preview = makeFastener('扣在一起');
+    drag.preview.classList.add('is-preview');
+    drag.preview.tabIndex = -1;
+    stage.append(drag.preview);
+  }
+  if (drag.preview) drag.preview.hidden = !drag.target;
+  draw();
+}
+
+function endDrag(event) {
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (event.type === 'pointerup' && drag.moved) moveDrag(event);
+  const { point, target, moved, preview } = drag;
+  drag = null;
+  preview?.remove();
+  if (moved) skipClick = point.entry.id;
+  draw();
+  if (event.type === 'pointerup' && moved && target) updateLink(null, point.entry.id, target.entry.id);
+}
+
+async function updateLink(existing, first, second) {
+  if (busyLink) return;
+  busyLink = true;
+  try {
+    if (state.user) {
+      if (existing) await api('links/' + existing.id, 'DELETE');
+      else await api('links', 'POST', { first, second });
+      await refresh();
+    } else {
+      demoLinks = existing ? demoLinks.filter(link => link !== existing) : [...demoLinks, { id: first + '-' + second, first, second }];
+      redraw();
+    }
+    if (!existing) openEntry(first);
+    inform(existing ? '已解开纽扣，两条故事线回到原位。' : '已扣在一起，可以在两篇见面日记之间切换。');
+  } catch (error) {
+    inform(error.message);
+  } finally {
+    busyLink = false;
+  }
+}
+
+function accountDialog(mode) {
+  accountMode = state.needsSetup ? 'setup' : mode;
+  const joining = accountMode === 'join';
+  const title = { setup: '创建日记本', join: '凭邀请码加入', login: '登录日记本' }[accountMode];
+  const form = byId('account-form');
+  byId('account-title').textContent = title;
+  byId('account-submit').textContent = title;
+  byId('join-field').hidden = !joining;
+  form.elements.code.required = joining;
+  form.elements.setupCode.required = accountMode === 'setup' && state.setupProtected;
+  byId('setup-field').hidden = !form.elements.setupCode.required;
+  byId('account-mode').hidden = accountMode === 'setup';
+  byId('account-mode').textContent = joining ? '已有账号' : '使用邀请码';
+  form.querySelector('.form-error').textContent = '';
+  if (!byId('account-dialog').open) byId('account-dialog').showModal();
+}
+
+async function formAction(form, action) {
+  const errorNode = form.querySelector('.form-error');
+  const submit = form.querySelector('[type=submit]');
+  errorNode.textContent = '';
+  submit.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    errorNode.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function displayEditor() {
+  byId('editor-moods').replaceChildren(...[...moods].map(([mood, icon]) => {
+    const button = element('button', 'mood-choice');
+    button.append(element('span', 'face', icon), element('span', '', mood));
+    button.setAttribute('aria-pressed', String(editorMood === mood && !editorSticker));
+    button.addEventListener('click', () => {
+      editorMood = mood;
+      editorSticker = null;
+      displayEditor();
+    });
+    return button;
+  }));
+  byId('editor-stickers').replaceChildren(...(state.stickers || []).map(sticker => {
+    const button = element('button');
+    button.setAttribute('aria-pressed', String(editorSticker === sticker.url));
+    button.setAttribute('aria-label', sticker.name);
+    const image = element('img');
+    image.src = sticker.url;
+    image.alt = sticker.name;
+    button.append(image);
+    button.addEventListener('click', () => {
+      editorSticker = sticker.url;
+      displayEditor();
+    });
+    return button;
+  }));
+}
+
+function editEntry(entry) {
+  if (!state.user) return accountDialog('login');
+  editing = entry;
+  const form = byId('entry-form');
+  form.reset();
+  form.querySelector('.form-error').textContent = '';
+  form.elements.date.value = entry?.date || currentDate();
+  form.elements.title.value = entry?.title || '';
+  form.elements.body.value = entry?.body || '';
+  form.elements.scope.value = entry?.scope || 'private';
+  updateAttachment();
+  editorMood = entry?.mood || '平静';
+  editorSticker = entry?.sticker || null;
+  byId('delete-entry').hidden = !entry;
+  byId('entry-heading').textContent = entry ? '编辑日记' : '写日记';
+  displayEditor();
+  byId('entry-dialog').showModal();
+}
+
+function updateAttachment() {
+  const fields = byId('entry-form').elements;
+  const shared = fields.scope.value === 'shared';
+  const enabled = shared ? state.driveConnected : state.r2Enabled;
+  fields.photo.accept = enabled ? 'image/*,video/mp4,video/webm,video/quicktime' : 'image/*';
+  byId('attachment-label').textContent = enabled ? '照片或视频（最多 25 MB）' : '日记封面';
+  byId('storage-hint').hidden = !state.mediaEnabled;
+  byId('storage-hint').textContent = !enabled ? '照片压缩后保存到日记数据库。'
+    : shared ? '共享附件原件保存在创建者的 Google Drive。' : '私密附件保存在受限的 R2 存储桶。';
+}
+
+byId('entry-form').elements.scope.addEventListener('change', updateAttachment);
+byId('drive-connect').addEventListener('click', async () => {
+  try { location.assign((await api('drive/connect', 'POST')).url); }
+  catch (error) { inform(error.message); }
+});
+
+async function attachment(file, visibility) {
+  const shared = visibility === 'shared';
+  if (!(shared ? state.driveConnected : state.r2Enabled)) return imageData(file);
+  if (file.size > 25 * 1024 * 1024) throw new Error('附件不能超过 25 MB。');
+  const movie = file.type.startsWith('video/');
+  const source = movie ? document.createElement('video') : new Image();
+  source.muted = true;
+  source.playsInline = true;
+  const url = URL.createObjectURL(file);
+  const canvas = document.createElement('canvas');
+  try {
+    await new Promise((resolve, reject) => {
+      source[movie ? 'onloadeddata' : 'onload'] = resolve;
+      source.onerror = () => reject(new Error('浏览器无法预览该附件，请更换格式。'));
+      source.src = url;
+    });
+    const w = source.videoWidth || source.naturalWidth;
+    const h = source.videoHeight || source.naturalHeight;
+    const scale = Math.min(1, 480 / Math.max(w, h));
+    canvas.width = Math.max(1, w * scale);
+    canvas.height = Math.max(1, h * scale);
+    canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+  } finally { URL.revokeObjectURL(url); }
+  const data = new FormData();
+  data.set('storage', shared ? 'drive' : 'private');
+  data.set('file', file, 'attachment');
+  data.set('thumbnail', await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .78)), 'thumb.jpg');
+  const response = await fetch('/api/media', {method: 'POST', body: data});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '上传失败。');
+  return result.url;
+}
+
+async function imageData(file, sticker = false) {
+  if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
+    throw new Error('请选择 JPG、PNG、WebP 或 GIF 图片。');
+  }
+  const bitmap = await createImageBitmap(file);
+  const image = element('canvas');
+  const factor = Math.min(1, (sticker ? 320 : 1280) / Math.max(bitmap.width, bitmap.height));
+  image.width = Math.max(1, Math.round(bitmap.width * factor));
+  image.height = Math.max(1, Math.round(bitmap.height * factor));
+  image.getContext('2d').drawImage(bitmap, 0, 0, image.width, image.height);
+  bitmap.close();
+  return image.toDataURL(sticker ? 'image/png' : 'image/jpeg', .76);
+}
+
+async function saveAppearance(values) {
+  const appearance = { ...(state.appearance || defaultAppearance), ...values };
+  try {
+    await api('appearance', 'POST', appearance);
+    state.appearance = appearance;
+    applyAppearance();
+  } catch (error) {
+    inform(error.message);
+    applyAppearance();
+  }
+}
+
+byId('shared').addEventListener('click', () => { scope = 'shared'; redraw(); });
+byId('private').addEventListener('click', () => {
+  if (!state.user) return accountDialog('login');
+  scope = 'private';
+  redraw();
+});
+byId('year').addEventListener('change', event => { year = event.target.value; redraw(); });
+byId('write').addEventListener('click', () => editEntry());
+byId('edit').addEventListener('click', () => editEntry(entryById(selectedId)));
+byId('account-button').addEventListener('click', async () => {
+  if (!state.user) return accountDialog('login');
+  try {
+    await api('logout', 'POST');
+    scope = 'shared';
+    selectedId = 'rain';
+    await refresh();
+  } catch (error) { inform(error.message); }
+});
+byId('account-mode').addEventListener('click', () => accountDialog(accountMode === 'join' ? 'login' : 'join'));
+byId('account-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  formAction(form, async () => {
+    await api(accountMode, 'POST', Object.fromEntries(new FormData(form)));
+    form.reset();
+    byId('account-dialog').close();
+    await refresh();
+  });
+});
+byId('entry-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  formAction(form, async () => {
+    const fields = Object.fromEntries(new FormData(form));
+    let photo = editing?.photo || null;
+    if (fields.photo.size) photo = await attachment(fields.photo, fields.scope);
+    else if (photo?.startsWith('/api/media/') && editing.scope !== fields.scope) {
+      const response = await fetch(photo);
+      if (!response.ok) throw new Error('读取原附件失败。');
+      photo = await attachment(await response.blob(), fields.scope);
+    }
+    const entry = { ...fields, id: editing?.id, photo, mood: editorMood, sticker: editorSticker };
+    const result = await api('entries', 'POST', entry);
+    scope = entry.scope;
+    year = entry.date.slice(0, 4);
+    selectedId = result.id;
+    byId('entry-dialog').close();
+    await refresh();
+    inform('日记已保存。');
+  });
+});
+byId('delete-entry').addEventListener('click', async () => {
+  if (!confirm('删除这篇日记？')) return;
+  try {
+    await api('entries/' + editing.id, 'DELETE');
+    byId('entry-dialog').close();
+    await refresh();
+  } catch (error) { byId('entry-form').querySelector('.form-error').textContent = error.message; }
+});
+byId('invite-button').addEventListener('click', async () => {
+  try {
+    const { code } = await api('invites', 'POST', {});
+    byId('invite-code').textContent = code;
+    byId('invite-dialog').showModal();
+  } catch (error) { inform(error.message); }
+});
+byId('background-button').addEventListener('click', () => byId('background-file').click());
+byId('background-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try { await saveAppearance({ background: await attachment(file, 'private') }); }
+  catch (error) { inform(error.message); }
+  event.target.value = '';
+});
+byId('background-fit').addEventListener('change', event => saveAppearance({ fit: event.target.value }));
+byId('opacity').addEventListener('input', event => {
+  stage.style.setProperty('--background-opacity', Number(event.target.value) / 100);
+  byId('opacity-value').textContent = event.target.value + '%';
+});
+byId('opacity').addEventListener('change', event => saveAppearance({ opacity: Number(event.target.value) }));
+byId('sticker-button').addEventListener('click', () => byId('sticker-file').click());
+byId('sticker-file').addEventListener('change', async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    const url = state.r2Enabled ? await attachment(file, 'private') : await imageData(file, true);
+    const name = file.name.replace(/\.[^.]+$/, '').slice(0, 24) || '自定义表情';
+    await api('stickers', 'POST', { name, url });
+    state.stickers = (await api('state')).stickers;
+    editorSticker = url;
+    displayEditor();
+  } catch (error) { byId('entry-form').querySelector('.form-error').textContent = error.message; }
+  event.target.value = '';
+});
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.addEventListener('click', () => button.closest('dialog').close());
+}
+stage.addEventListener('pointermove', moveDrag);
+stage.addEventListener('pointerup', endDrag);
+stage.addEventListener('pointercancel', endDrag);
+new ResizeObserver(draw).observe(stage);
+const driveResult = new URLSearchParams(location.search).get('drive');
+if (driveResult) {
+  history.replaceState(null, '', location.pathname);
+  inform(driveResult === 'connected' ? 'Google Drive 已连接。' : '授权失败，请重新连接 Google Drive。');
+}
+refresh().catch(error => { redraw(); inform('连接日记服务失败。' + error.message); });

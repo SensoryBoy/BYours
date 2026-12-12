@@ -1,0 +1,20 @@
+{
+	"name": "shared-story-diary",
+	"main": "server/cloudflare.mjs",
+	"compatibility_date": "2026-06-01",
+	"workers_dev": true,
+	"build": {
+		"command": "node server/prepare.mjs"
+	},
+	"assets": {
+		"directory": "./.cf-assets",
+		"binding": "ASSETS"
+	},
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "shared-story-diary",
+			"database_id": "7cffab70-d052-404a-9a93-edd68c12f9a5"
+		}
+	]
+}
