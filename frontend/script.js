@@ -4,10 +4,9 @@ const byId = id => document.getElementById(id);
 const stage = byId('stage');
 const canvas = byId('ropes');
 const ctx = canvas.getContext('2d');
-const storyWidth = 1020;
-const ropeLeft = 138;
-const ropeRight = 1000;
-const laneHeight = 260;
+let ropeLeft = 0;
+const scroller = stage.parentElement;
+const viewOverrides = new Map();
 const defaultAppearance = { background: null, opacity: 24, fit: 'contain' };
 const moods = new Map(Object.entries({
   笑脸: '😄', 哭哭: '😢', 烦恼: '😣', 无聊: '😑',
@@ -30,7 +29,7 @@ let scope = 'shared';
 let year = '2026';
 let selectedId = 'rain';
 let demoLinks = [];
-let layout = { lanes: [], points: [], width: storyWidth, height: 790, right: ropeRight };
+let layout = { lanes: [], points: [], columns: [], height: 0, right: 0 };
 let renderedEntries = new Map();
 let renderedFasteners = [];
 let drag = null;
@@ -39,7 +38,6 @@ let accountMode = 'login';
 let editing;
 let editorMood = '平静';
 let editorSticker = null;
-let scale = 1;
 let busyLink = false;
 
 function element(tag, className, label) {
@@ -167,25 +165,37 @@ function redraw() {
   const visible = entries.filter(entry => entry.date.startsWith(year + '-'));
   if (!visible.some(entry => entry.id === selectedId)) selectedId = visible[0]?.id;
   const members = state.user ? (scope === 'private' ? [state.user] : state.members) : demoMembers;
-  const days = [...new Set(visible.map(entry => entry.date))].sort();
-  const width = Math.max(storyWidth, days.length * 166 + 330);
-  const height = Math.max(460, members.length * laneHeight + 12);
-  const lanes = members.map((member, index) => ({ ...member, y: 75 + laneHeight * index, index }));
-  const points = visible.map(entry => {
-    const lane = lanes.find(item => item.id === entry.authorId);
-    const dayX = 307 + (width - 462) * (days.indexOf(entry.date) / Math.max(1, days.length - 1));
-    const same = visible.filter(item => item.authorId === entry.authorId && item.date === entry.date);
-    const x = dayX + (same.indexOf(entry) - (same.length - 1) / 2) * Math.min(110, 155 / Math.max(1, same.length - 1));
-    return { entry, lane, x, y: baseY(lane, x) };
-  });
-  layout = { lanes, points, width, height, right: width - 20 };
-  stage.style.minWidth = Math.max(645, Math.round(width * .63)) + 'px';
-  stage.style.aspectRatio = width + ' / ' + height;
+  const lanes = members.map((member, index) => ({ ...member, index }));
+  const points = visible.map(entry => ({ entry, lane: lanes.find(lane => lane.id === entry.authorId) }));
+  const columns = [];
+  for (const day of [...new Set(visible.map(entry => entry.date))].sort()) {
+    const group = points.filter(point => point.entry.date === day);
+    const paired = new Set();
+    for (const point of group) {
+      const link = linkFor(point.entry.id);
+      if (!link || paired.has(point)) continue;
+      const peer = group.find(other => other !== point && [link.first, link.second].includes(other.entry.id));
+      if (peer) {
+        columns.push([point, peer]);
+        paired.add(point);
+        paired.add(peer);
+      }
+    }
+    const rows = lanes.map(lane => group.filter(point => point.lane === lane && !paired.has(point)));
+    for (let slot = 0; slot < Math.max(...rows.map(row => row.length)); slot++) {
+      columns.push(rows.map(row => row[slot]).filter(Boolean));
+    }
+  }
+  layout = { lanes, points, columns };
+  const compact = isCompact();
+  byId('photo-mode').setAttribute('aria-pressed', String(!compact));
+  byId('compact-mode').setAttribute('aria-pressed', String(compact));
   stage.replaceChildren(canvas);
   renderedEntries = new Map();
   for (const lane of lanes) {
     const label = element('div', 'author');
-    label.append(element('span', 'avatar', lane.name.slice(0, 1)), element('span', '', lane.name));
+    label.append(element('span', 'avatar', lane.name.slice(0, 1)), element('span', 'author-name', lane.name));
+    label.title = lane.name;
     lane.label = label;
     stage.append(label);
   }
@@ -202,7 +212,7 @@ function redraw() {
   if (visible.length === 0) {
     stage.append(element('p', 'empty-story', '写下第一篇日记，让照片挂上故事线。'));
   }
-  draw();
+  arrange();
   showReader();
 }
 
@@ -226,7 +236,32 @@ function addEntry(point) {
   photoArt(art, entry);
   cover.append(art, element('span', 'caption', entry.title));
   cover.addEventListener('click', () => openEntry(entry.id, true));
-  node.append(date, mood, element('span', 'clip'), cover);
+  const wrap = element('div', 'cover-wrap');
+  wrap.append(cover);
+  if (!art.hidden) {
+    const fold = element('button', 'fold');
+    const key = viewKey() + ':' + entry.id;
+    const overrides = viewOverrides.get(viewKey()) || new Set();
+    viewOverrides.set(viewKey(), overrides);
+    function updateCover() {
+      const folded = isCompact() !== overrides.has(key);
+      art.hidden = folded;
+      node.classList.toggle('is-folded', folded);
+      fold.textContent = folded ? '⌄' : '⌃';
+      fold.title = folded ? '展开封面' : '收起封面';
+      fold.setAttribute('aria-label', fold.title + ' · ' + entry.title);
+      fold.setAttribute('aria-expanded', String(!folded));
+    }
+    fold.addEventListener('click', () => {
+      if (overrides.has(key)) overrides.delete(key);
+      else overrides.add(key);
+      updateCover();
+      arrange();
+    });
+    updateCover();
+    wrap.append(fold);
+  }
+  node.append(date, mood, element('span', 'clip'), wrap);
   stage.append(node);
   renderedEntries.set(entry.id, node);
 }
@@ -303,6 +338,55 @@ function showReader() {
   }
 }
 
+function viewKey() {
+  return 'byours:view:' + (state.user?.id || 'demo') + ':' + scope;
+}
+
+function isCompact() {
+  return localStorage.getItem(viewKey()) === 'compact';
+}
+
+for (const mode of ['photo', 'compact']) {
+  byId(mode + '-mode').addEventListener('click', () => {
+    localStorage.setItem(viewKey(), mode);
+    viewOverrides.delete(viewKey());
+    redraw();
+  });
+}
+
+function arrange() {
+  const { lanes, points, columns } = layout;
+  if (!lanes.length) return;
+  ropeLeft = Math.max(...lanes.map(lane => lane.label.offsetWidth)) + 30;
+  const cardWidth = renderedEntries.values().next().value?.offsetWidth || 148;
+  const step = cardWidth + 28;
+  const start = ropeLeft + 16;
+  const widths = columns.map(column => step + (column.length > 1 ? 224 : 0));
+  const minimum = start + widths.reduce((sum, size) => sum + size, 0) + 22;
+  const width = Math.max(scroller.clientWidth, minimum, ropeLeft + 120);
+  layout.right = width - 16;
+  const gap = Math.min(60, (width - minimum) / Math.max(1, columns.length - 1));
+  let y = 70;
+  for (const lane of lanes) {
+    lane.y = y;
+    const heights = points.filter(point => point.lane === lane)
+      .map(point => renderedEntries.get(point.entry.id).offsetHeight);
+    y += Math.max(70, ...heights) + 88;
+  }
+  let cursor = start;
+  for (const [i, column] of columns.entries()) {
+    for (const point of column) {
+      point.x = cursor + widths[i] / 2;
+      point.y = baseY(point.lane, point.x);
+    }
+    cursor += widths[i] + gap;
+  }
+  layout.height = Math.max(215, y - 100);
+  stage.style.minWidth = Math.ceil(width) + 'px';
+  stage.style.height = layout.height + 'px';
+  draw();
+}
+
 function baseY(lane, x) {
   return lane.y + Math.sin((x - ropeLeft) / 81 + lane.index * 1.3) * 8;
 }
@@ -333,16 +417,20 @@ function smoothOffset(lane, x, knots) {
 
 function draw() {
   const ratio = devicePixelRatio || 1;
-  const { width, height, right, lanes, points } = layout;
-  scale = stage.clientWidth / width;
-  const pixelWidth = Math.round(stage.clientWidth * ratio);
-  const pixelHeight = Math.round(stage.clientHeight * ratio);
+  const { height, right, lanes, points } = layout;
+  if (!lanes.length) return;
+  const scroll = scroller.scrollLeft;
+  const width = scroller.clientWidth;
+  canvas.style.left = scroll + 'px';
+  canvas.style.width = width + 'px';
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
   if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
     canvas.width = pixelWidth;
     canvas.height = pixelHeight;
   }
-  ctx.setTransform(scale * ratio, 0, 0, scale * ratio, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  ctx.setTransform(ratio, 0, 0, ratio, -scroll * ratio, 0);
+  ctx.clearRect(scroll, 0, width, height);
 
   const positions = new Map();
   const bends = new Map(lanes.map(lane => [lane, []]));
@@ -363,8 +451,8 @@ function draw() {
     const rightMood = Math.min(rightB - 2, center + 112);
     move(a, { x: leftMood, y: middle - 42 }, { x: center, y: middle - 7 });
     move(b, { x: rightMood, y: middle + 42 }, { x: center, y: middle + 7 });
-    node.style.left = center * scale + 'px';
-    node.style.top = middle * scale + 'px';
+    node.style.left = center + 'px';
+    node.style.top = middle + 'px';
   }
   if (drag?.moved && !drag.target) {
     const [left, right] = bounds(drag.point);
@@ -372,28 +460,30 @@ function draw() {
   }
   for (const lane of lanes) {
     lane.label.style.left = '6px';
-    lane.label.style.top = baseY(lane, ropeLeft) * scale + 'px';
-    drawRope(lane, right, bends.get(lane));
+    lane.label.style.top = baseY(lane, ropeLeft) + 'px';
+    drawRope(lane, right, bends.get(lane), scroll, width);
   }
   for (const point of points) {
     const node = renderedEntries.get(point.entry.id);
     const position = positions.get(point.entry.id) || point;
-    node.style.left = position.x * scale + 'px';
-    node.style.top = position.y * scale - 21 + 'px';
+    node.style.left = position.x + 'px';
+    node.style.top = position.y - 21 + 'px';
     node.classList.toggle('is-active', point.entry.id === selectedId);
     node.classList.toggle('is-dragging', Boolean(drag?.moved && drag.point === point));
     node.classList.toggle('is-target', drag?.target === point);
   }
 }
 
-function drawRope(lane, right, bends) {
+function drawRope(lane, right, bends, scroll, width) {
+  const start = ropeLeft + Math.max(0, Math.floor((scroll - ropeLeft - 10) / 6)) * 6;
+  const end = Math.min(right, scroll + width + 10);
   const ropeY = x => baseY(lane, x) + smoothOffset(lane, x, bends);
   const colors = [['#986448', '#d5a773', '#f1cf9b'], ['#79794e', '#afaa74', '#e2d5a5'], ['#86684d', '#c4a178', '#ecd4ae']];
   const [edge, middle, highlight] = colors[lane.index % colors.length];
   ctx.beginPath();
-  ctx.moveTo(ropeLeft, ropeY(ropeLeft));
-  for (let x = ropeLeft + 2; x < right; x += 2) ctx.lineTo(x, ropeY(x));
-  ctx.lineTo(right, ropeY(right));
+  ctx.moveTo(start, ropeY(start));
+  for (let x = start + 2; x < end; x += 2) ctx.lineTo(x, ropeY(x));
+  ctx.lineTo(end, ropeY(end));
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 8;
@@ -403,7 +493,7 @@ function drawRope(lane, right, bends) {
   ctx.strokeStyle = middle;
   ctx.stroke();
   ctx.beginPath();
-  for (let x = ropeLeft + 4; x < right - 3; x += 6) {
+  for (let x = start + 4; x < end - 3; x += 6) {
     ctx.moveTo(x - 2, ropeY(x - 2) - 2);
     ctx.lineTo(x + 2, ropeY(x + 2) + 2);
   }
@@ -430,10 +520,10 @@ function moveDrag(event) {
   if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
   drag.moved = true;
   const rect = stage.getBoundingClientRect();
-  drag.x = (event.clientX - rect.left) / scale;
-  drag.y = Math.max(25, Math.min(layout.height - 120, (event.clientY - rect.top) / scale));
+  drag.x = (event.clientX - rect.left);
+  drag.y = Math.max(25, Math.min(layout.height - 120, (event.clientY - rect.top)));
   drag.target = layout.points.find(point => canLink(drag.point.entry, point.entry) &&
-    Math.hypot((point.x - drag.x) * scale, (point.y - drag.y) * scale) <= 45);
+    Math.hypot((point.x - drag.x), (point.y - drag.y)) <= 45);
   if (drag.target && !drag.preview) {
     drag.preview = makeFastener('扣在一起');
     drag.preview.classList.add('is-preview');
@@ -730,7 +820,10 @@ for (const button of document.querySelectorAll('[data-close]')) {
 stage.addEventListener('pointermove', moveDrag);
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
-new ResizeObserver(draw).observe(stage);
+scroller.addEventListener('scroll', draw, { passive: true });
+new ResizeObserver(arrange).observe(scroller);
+window.addEventListener('resize', arrange);
+document.fonts.ready.then(arrange);
 const driveResult = new URLSearchParams(location.search).get('drive');
 if (driveResult) {
   history.replaceState(null, '', location.pathname);

@@ -29,6 +29,10 @@
         <select id="year" class="year" aria-label="年份"></select>
       </div>
       <div class="appearance">
+        <div class="view-modes" role="group" aria-label="故事线显示方式">
+          <button type="button" id="photo-mode" aria-pressed="true" aria-controls="stage">照片模式</button>
+          <button type="button" id="compact-mode" aria-pressed="false" aria-controls="stage">紧凑模式</button>
+        </div>
         <span class="fabric">编织麻绳</span>
         <button id="drive-connect" type="button" hidden>连接 Google Drive</button>
         <button id="background-button" type="button" hidden>更换背景</button>
@@ -36,6 +40,7 @@
         <select id="background-fit" aria-label="背景适配" hidden><option value="contain">完整显示</option><option value="cover">铺满画布</option></select>
         <label id="opacity-control" hidden>图片不透明度 <input id="opacity" type="range" min="0" max="100" value="24"><output id="opacity-value">24%</output></label>
         <span id="demo-label" class="hint">示例日记</span>
+        <span class="version-badge">v0.2.0</span>
       </div>
       <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
       <div class="story-scroll" tabindex="0" aria-label="故事时间线">
