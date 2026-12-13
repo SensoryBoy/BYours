@@ -122,8 +122,12 @@ async function download(request, env, user, id, thumbnail) {
   const item = await env.DB.prepare(`SELECT storage, drive_id, mime, has_thumbnail,
     CASE WHEN ? THEN thumbnail END AS preview FROM media
     WHERE id = ? AND deleting = 0 AND (owner_id = ? OR EXISTS (
-      SELECT 1 FROM entries WHERE scope = 'shared' AND ((media.storage = 'drive' AND photo = ?) OR sticker = ?)
-    ))`).bind(thumbnail ? 1 : 0, id, user.id, url, url).first();
+      SELECT 1 FROM entries e WHERE e.author_id = media.owner_id AND (
+        (e.scope = 'shared' AND ((media.storage = 'drive' AND e.photo = ?) OR e.sticker = ?))
+        OR (e.scope = 'private' AND (e.photo = ? OR e.sticker = ?)
+          AND EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))
+      )
+    ))`).bind(thumbnail ? 1 : 0, id, user.id, url, url, url, url, user.id).first();
   if (!item) return mediaError(404, '找不到该文件。');
 
   const headers = new Headers({

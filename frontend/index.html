@@ -16,6 +16,7 @@
     <nav class="nav" aria-label="日记本">
       <button id="shared" type="button" aria-current="page">共享故事</button>
       <button id="private" type="button">我的日记</button>
+      <button id="received" type="button" hidden>分享给我</button>
     </nav>
     <div class="header-actions">
       <button id="account-button" type="button">登录</button>
@@ -42,7 +43,7 @@
         <label id="opacity-control" hidden>图片不透明度 <input id="opacity" type="range" min="0" max="100" value="24"><output id="opacity-value">24%</output></label>
         <span id="demo-label" class="hint">示例日记</span>
         <button id="safety" type="button" hidden>日记守护</button>
-        <span class="version-badge">v0.2.1</span>
+        <span class="version-badge">v0.3.0 · 私语</span>
       </div>
       <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
       <div class="story-scroll" tabindex="0" aria-label="故事时间线">
@@ -102,8 +103,13 @@
       </div>
       <div class="form-row">
         <label>日期<input name="date" required type="date"></label>
-        <label>日记本<select name="scope"><option value="private">我的日记 · 只有我能看</option><option value="shared">共享故事 · 成员可见</option></select></label>
+        <label>日记本<select name="scope"><option value="private">我的日记 · 自选读者</option><option value="shared">共享故事 · 全员可见</option></select></label>
       </div>
+      <fieldset id="access">
+        <legend>谁能读这篇日记</legend>
+        <div id="readers"></div>
+        <p class="hint" id="audience" role="status"></p>
+      </fieldset>
       <label>标题<input name="title" required maxlength="100"></label>
       <label>正文<textarea name="body" required rows="5" maxlength="12000"></textarea></label>
       <fieldset><legend>心情</legend><div id="editor-moods" class="moods"></div></fieldset>

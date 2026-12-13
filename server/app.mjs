@@ -156,15 +156,24 @@ async function readerState(env, user) {
     : '';
   const [members, entries, links, stickers, preferences, driveConnected] = await Promise.all([
     db.prepare('SELECT id, name FROM users ORDER BY owner DESC, rowid').all(),
-    db.prepare(`SELECT id, author_id AS authorId, date, title, body, mood, scope, photo, sticker ${mediaType}
-      FROM entries WHERE author_id = ? OR scope = 'shared' ORDER BY date, rowid`).bind(user.id).all(),
+    db.prepare(`SELECT id, author_id AS authorId, date, title, body, mood, scope, photo, sticker ${mediaType},
+        CASE WHEN author_id = ? AND scope = 'private' THEN
+          (SELECT json_group_array(reader_id) FROM entry_readers WHERE entry_id = entries.id)
+        END AS readers
+      FROM entries WHERE author_id = ? OR scope = 'shared'
+        OR EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = entries.id AND reader_id = ?)
+      ORDER BY date, rowid`).bind(user.id, user.id, user.id).all(),
     db.prepare('SELECT id, first_id AS first, second_id AS second FROM links').all(),
     db.prepare('SELECT id, name, url FROM stickers WHERE user_id = ? ORDER BY rowid').bind(user.id).all(),
     appearance(env, user),
     env.drive?.driveConnected(env)
   ]);
   return json({
-    user: presentUser(user), members: members.results, entries: entries.results,
+    user: presentUser(user), members: members.results,
+    entries: entries.results.map(({ readers, ...entry }) => {
+      if (readers) entry.readerIds = JSON.parse(readers);
+      return entry;
+    }),
     links: links.results, stickers: stickers.results, appearance: preferences,
     mediaEnabled: Boolean(env.media), r2Enabled: Boolean(env.THUMBNAILS), driveConnected: Boolean(driveConnected)
   });
@@ -180,7 +189,17 @@ async function mediaField(env, user, value, type, storage) {
 
 async function saveEntry(env, user, input) {
   const db = env.DB;
-  const { id, scope } = input;
+  const { id, scope, readerIds = [] } = input;
+  if (!Array.isArray(readerIds) || readerIds.some(reader => typeof reader !== 'string' || reader === user.id)) {
+    throw new ApiError(400, '请选择其他成员作为读者。');
+  }
+  const readers = JSON.stringify(readerIds);
+  if (readerIds.length) {
+    if (scope !== 'private') throw new ApiError(400, '只有私密日记可以指定读者。');
+    const members = await db.prepare('SELECT count(*) AS n FROM users WHERE id IN (SELECT value FROM json_each(?))')
+      .bind(readers).first();
+    if (members.n !== readerIds.length) throw new ApiError(400, '读者不存在或重复，请重新选择。');
+  }
   const date = dateField(input.date);
   const title = textField(input.title, '标题', 120);
   const body = textField(input.body, '正文', 20_000);
@@ -192,19 +211,30 @@ async function saveEntry(env, user, input) {
   }
   if (scope !== 'private' && scope !== 'shared') throw new ApiError(400, '请选择日记的可见范围。');
   const values = [date, title, body, mood, scope, photo, sticker];
-  if (id !== undefined && id !== null && id !== '') {
+  const updating = id !== undefined && id !== null && id !== '';
+  const entryId = updating ? id : crypto.randomUUID();
+  const statements = [];
+  let previous;
+  if (updating) {
     if (typeof id !== 'string') throw new ApiError(400, '日记编号无效。');
-    const previous = await db.prepare('SELECT photo FROM entries WHERE id = ? AND author_id = ?').bind(id, user.id).first();
-    const result = await db.prepare(`UPDATE entries SET date = ?, title = ?, body = ?, mood = ?, scope = ?, photo = ?, sticker = ?
-      WHERE id = ? AND author_id = ?`).bind(...values, id, user.id).run();
-    if (!result.meta.changes) throw new ApiError(404, '找不到可编辑的日记。');
-    if (previous?.photo !== photo) await releaseMedia(env, user, previous?.photo);
-    return json({ id });
+    previous = await db.prepare('SELECT photo FROM entries WHERE id = ? AND author_id = ?').bind(id, user.id).first();
+    if (!previous) throw new ApiError(404, '找不到可编辑的日记。');
+    statements.push(db.prepare(`UPDATE entries SET date = ?, title = ?, body = ?, mood = ?, scope = ?, photo = ?, sticker = ?
+      WHERE id = ? AND author_id = ?`).bind(...values, id, user.id));
+    statements.push(db.prepare('DELETE FROM entry_readers WHERE entry_id = ?').bind(id));
+  } else {
+    statements.push(db.prepare(`INSERT INTO entries (id, author_id, date, title, body, mood, scope, photo, sticker)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(entryId, user.id, ...values));
   }
-  const newId = crypto.randomUUID();
-  await db.prepare(`INSERT INTO entries (id, author_id, date, title, body, mood, scope, photo, sticker)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(newId, user.id, ...values).run();
-  return json({ id: newId }, 201);
+  if (readerIds.length) {
+    statements.push(db.prepare(`INSERT INTO entry_readers (entry_id, reader_id)
+      SELECT entries.id, value FROM entries, json_each(?) WHERE entries.id = ? AND author_id = ?`)
+      .bind(readers, entryId, user.id));
+  }
+  const [result] = await db.batch(statements);
+  if (!result.meta.changes) throw new ApiError(404, '找不到可编辑的日记。');
+  if (previous?.photo !== photo) await releaseMedia(env, user, previous?.photo);
+  return json({ id: entryId }, updating ? 200 : 201);
 }
 
 async function createLink(db, user, input) {

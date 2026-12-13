@@ -102,7 +102,9 @@ function moodFace(entry) {
 }
 
 function availableEntries() {
-  return (state.user ? state.entries : examples).filter(entry => entry.scope === scope);
+  if (!state.user) return examples;
+  return state.entries.filter(entry => scope === 'shared' ? entry.scope === 'shared'
+    : entry.scope === 'private' && (entry.authorId === state.user.id) === (scope === 'private'));
 }
 
 function links() {
@@ -147,10 +149,12 @@ function redraw() {
   byId('drive-connect').hidden = !state.user?.owner || !state.mediaEnabled;
   byId('drive-connect').textContent = state.driveConnected ? '重新连接 Google Drive' : '连接 Google Drive';
   byId('account-button').textContent = signedIn ? '退出 · ' + state.user.name : (state.needsSetup ? '创建日记本' : '登录');
-  byId('shared').toggleAttribute('aria-current', scope === 'shared');
-  byId('private').toggleAttribute('aria-current', scope === 'private');
-  (scope === 'shared' ? byId('shared') : byId('private')).setAttribute('aria-current', 'page');
-  byId('story-title').textContent = scope === 'shared' ? '我们的故事线' : '我的故事线';
+  byId('received').hidden = !signedIn;
+  for (const id of ['shared', 'private', 'received']) {
+    if (id === scope) byId(id).setAttribute('aria-current', 'page');
+    else byId(id).removeAttribute('aria-current');
+  }
+  byId('story-title').textContent = {shared: '我们的故事线', private: '我的故事线', received: '分享给我的日记'}[scope];
   byId('drag-hint').hidden = scope !== 'shared';
   applyAppearance();
 
@@ -165,7 +169,8 @@ function redraw() {
   }));
   const visible = entries.filter(entry => entry.date.startsWith(year + '-'));
   if (!visible.some(entry => entry.id === selectedId)) selectedId = visible[0]?.id;
-  const members = state.user ? (scope === 'private' ? [state.user] : state.members) : demoMembers;
+  const members = !state.user ? demoMembers : scope === 'private' ? [state.user]
+    : scope === 'received' ? state.members.filter(person => visible.some(entry => entry.authorId === person.id)) : state.members;
   const lanes = members.map((member, index) => ({ ...member, index }));
   const points = visible.map(entry => ({ entry, lane: lanes.find(lane => lane.id === entry.authorId) }));
   const columns = [];
@@ -211,7 +216,7 @@ function redraw() {
     return { link, pair: pair.sort((a, b) => a.lane.index - b.lane.index), node };
   }).filter(Boolean);
   if (visible.length === 0) {
-    stage.append(element('p', 'empty-story', '写下第一篇日记，让照片挂上故事线。'));
+    stage.append(element('p', 'empty-story', scope === 'received' ? '还没有人单独分享日记给你。' : '写下第一篇日记，让照片挂上故事线。'));
   }
   arrange();
   showReader();
@@ -287,7 +292,9 @@ function showReader() {
   const entry = entryById(selectedId);
   const member = layout.lanes.find(lane => lane.id === entry?.authorId);
   byId('detail-title').textContent = entry?.title ?? '还没有日记';
-  byId('detail-meta').textContent = entry ? [member.name, entry.date, entry.scope === 'private' ? '仅自己可见' : '共享成员可见'].join(' · ') : '';
+  const visibility = scope === 'shared' ? '共享成员可见' : scope === 'received' ? '仅供阅读'
+    : entry?.readerIds?.length ? '分享给 ' + state.members.filter(m => entry.readerIds.includes(m.id)).map(m => m.name).join('、') : '仅自己可见';
+  byId('detail-meta').textContent = entry ? [member.name, entry.date, visibility].join(' · ') : '';
   byId('detail-mood').textContent = entry ? (moods.get(entry.mood) || '😌') + ' ' + entry.mood : '';
   byId('edit').hidden = !state.user || entry?.authorId !== state.user.id;
   const photo = byId('detail-photo');
@@ -357,7 +364,12 @@ for (const mode of ['photo', 'compact']) {
 
 function arrange() {
   const { lanes, points, columns } = layout;
-  if (!lanes.length) return;
+  if (!lanes.length) {
+    canvas.width = 0;
+    stage.style.removeProperty('min-width');
+    stage.style.removeProperty('height');
+    return;
+  }
   ropeLeft = Math.max(...lanes.map(lane => lane.label.offsetWidth)) + 30;
   const cardWidth = renderedEntries.values().next().value?.offsetWidth || 148;
   const step = cardWidth + 28;
@@ -628,6 +640,17 @@ function displayEditor() {
   }));
 }
 
+function readerIds() {
+  return Array.from(byId('readers').querySelectorAll(':checked'), box => box.value);
+}
+
+function showAudience() {
+  const count = readerIds().length;
+  byId('audience').textContent = count ? '保存后，另有 ' + count + ' 位成员可阅读正文和附件。取消勾选并保存即可撤回。'
+    : byId('readers').childElementCount ? '仅自己可见。勾选成员可单独分享这一篇。' : '仅自己可见。其他成员加入后可单独分享。';
+}
+byId('readers').addEventListener('change', showAudience);
+
 function editEntry(entry) {
   if (!state.user) return accountDialog('login');
   editing = entry;
@@ -638,6 +661,18 @@ function editEntry(entry) {
   form.elements.title.value = entry?.title || '';
   form.elements.body.value = entry?.body || '';
   form.elements.scope.value = entry?.scope || 'private';
+  byId('readers').replaceChildren();
+  for (const member of state.members) {
+    if (member.id === state.user.id) continue;
+    const label = element('label');
+    const box = element('input');
+    box.type = 'checkbox';
+    box.value = member.id;
+    box.checked = entry?.readerIds?.includes(member.id) || false;
+    label.append(box, member.name);
+    byId('readers').append(label);
+  }
+  showAudience();
   updateAttachment();
   editorMood = entry?.mood || '平静';
   editorSticker = entry?.sticker || null;
@@ -688,12 +723,14 @@ byId('restore-draft').addEventListener('click', () => {
   const draft = JSON.parse(draftStorage.getItem(draftKey()));
   const fields = byId('entry-form').elements;
   for (const key of ['date', 'title', 'body', 'scope']) fields[key].value = draft[key];
+  for (const box of byId('readers').querySelectorAll('input')) box.checked = false;
+  showAudience();
   editorMood = draft.mood;
   editorSticker = state.stickers.find(item => item.id === draft.stickerId)?.url || null;
   displayEditor();
   updateAttachment();
   byId('restore-draft').hidden = true;
-  byId('draft-status').textContent = '已恢复草稿，请核对可见范围并重新选择新附件。';
+  byId('draft-status').textContent = '已恢复草稿。请重新选择读者和新附件，核对可见范围后保存。';
 });
 byId('discard-draft').addEventListener('click', () => {
   if (!confirm('丢弃这份草稿并还原编辑框？已发布的日记不会改变。')) return;
@@ -704,6 +741,7 @@ byId('discard-draft').addEventListener('click', () => {
 function updateAttachment() {
   const fields = byId('entry-form').elements;
   const shared = fields.scope.value === 'shared';
+  byId('access').hidden = shared;
   const enabled = shared ? state.driveConnected : state.r2Enabled;
   fields.photo.accept = enabled ? 'image/*,video/mp4,video/webm,video/quicktime' : 'image/*';
   byId('attachment-label').textContent = enabled ? '照片或视频（最多 25 MB）' : '日记封面';
@@ -851,6 +889,19 @@ async function runSafetyAction(event) {
 byId('check-files').addEventListener('click', runSafetyAction);
 byId('export-mine').addEventListener('click', runSafetyAction);
 
+async function loadReceived() {
+  try {
+    const next = await api('state');
+    if (next.user?.id !== state.user.id) return location.reload();
+    state = next;
+    scope = 'received';
+    redraw();
+  } catch (error) { inform(error.message); }
+}
+byId('received').addEventListener('click', loadReceived);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && scope === 'received' && !document.querySelector('dialog[open]')) loadReceived();
+});
 byId('shared').addEventListener('click', () => { scope = 'shared'; redraw(); });
 byId('private').addEventListener('click', () => {
   if (!state.user) return accountDialog('login');
@@ -858,8 +909,19 @@ byId('private').addEventListener('click', () => {
   redraw();
 });
 byId('year').addEventListener('change', event => { year = event.target.value; redraw(); });
-byId('write').addEventListener('click', () => editEntry());
-byId('edit').addEventListener('click', () => editEntry(entryById(selectedId)));
+async function openEditor(id) {
+  if (!state.user) return accountDialog('login');
+  try {
+    const latest = await api('state');
+    if (latest.user?.id !== state.user.id) return location.reload();
+    const entry = id && latest.entries.find(item => item.id === id && item.authorId === latest.user.id);
+    if (id && !entry) return inform('这篇日记已无法编辑，请刷新页面。');
+    state = latest;
+    editEntry(entry);
+  } catch (error) { inform(error.message); }
+}
+byId('write').addEventListener('click', () => openEditor());
+byId('edit').addEventListener('click', () => openEditor(selectedId));
 byId('account-button').addEventListener('click', async () => {
   if (!state.user) return accountDialog('login');
   try {
@@ -898,7 +960,8 @@ byId('entry-form').addEventListener('submit', event => {
       if (!response.ok) throw new Error('读取原附件失败。');
       photo = await attachment(await response.blob(), fields.scope);
     }
-    const entry = { ...fields, id: editing?.id, photo, mood: editorMood, sticker: editorSticker };
+    const entry = { ...fields, id: editing?.id, photo, mood: editorMood, sticker: editorSticker,
+      readerIds: fields.scope === 'private' ? readerIds() : [] };
     const result = await api('entries', 'POST', entry);
     draftStorage?.removeItem(draftKey());
     scope = entry.scope;

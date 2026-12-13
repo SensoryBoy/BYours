@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS entries (
 CREATE INDEX IF NOT EXISTS entry_author ON entries (author_id);
 CREATE INDEX IF NOT EXISTS entry_scope_date ON entries (scope, date);
 
+CREATE TABLE IF NOT EXISTS entry_readers (
+  entry_id TEXT NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
+  reader_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  PRIMARY KEY (entry_id, reader_id)
+);
+
 CREATE TABLE IF NOT EXISTS links (
   id TEXT PRIMARY KEY,
   first_id TEXT NOT NULL REFERENCES entries (id) ON DELETE CASCADE,

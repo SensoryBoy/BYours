@@ -21,9 +21,10 @@ const databasePath = values.database ?? fileURLToPath(new URL('../.data/diary.sq
 if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
 
 const sqlite = new DatabaseSync(databasePath);
-if (sqlite.prepare('PRAGMA user_version').get().user_version === 0) {
-  const schema = readFileSync(new URL('schema.sql', import.meta.url), 'utf8');
-  sqlite.exec(`BEGIN; ${schema} PRAGMA user_version = 1; COMMIT;`);
+const version = sqlite.prepare('PRAGMA user_version').get().user_version;
+if (version < 2) {
+  const schema = readFileSync(new URL(version === 0 ? 'schema.sql' : 'permissions.sql', import.meta.url), 'utf8');
+  sqlite.exec(`BEGIN; ${schema} PRAGMA user_version = 2; COMMIT;`);
 }
 
 const executeStatement = Symbol('execute statement');
