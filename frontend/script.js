@@ -13,6 +13,7 @@ const moods = new Map(Object.entries({
   生气: '😠', 平静: '😌', 惊喜: '😮', 想念: '🥹'
 }));
 const demoMembers = [{ id: 'xm', name: '小满' }, { id: 'ay', name: '阿屿' }, { id: 'll', name: '林林' }];
+const currentYear = String(new Date().getFullYear());
 const examples = [
   ['cafe', 'xm', '09-06', '又在这家咖啡馆见面了', '笑脸', [222,269,192,151], '两只不同的杯子。我记得你上次也挑了这张靠窗的桌子。'],
   ['rain', 'xm', '10-18', '雨停以前', '平静', [493,271,193,153], '我们在站牌下等了很久。上车以后，车窗上的水珠一直往后跑。\n阿屿把耳机分给我一只。歌放完了，雨还没停。', [1047,290,517,366]],
@@ -22,11 +23,11 @@ const examples = [
   ['flowers', 'll', '09-29', '路过花市', '惊喜', [295,822,196,118], '买了一束小花，插在喝完的汽水瓶里。'],
   ['noodles', 'll', '11-23', '又去了那家牛肉面', '笑脸', [628,821,200,119], '老板还记得我上次说少一点辣。']
 ].map(([id, authorId, date, title, mood, crop, body, largeCrop]) =>
-  ({ id, authorId, date: '2026-' + date, title, mood, crop, largeCrop, body, scope: 'shared' }));
+  ({ id, authorId, date: currentYear + '-' + date, title, mood, crop, largeCrop, body, scope: 'shared' }));
 
 let state = { user: null, needsSetup: false };
 let scope = 'shared';
-let year = '2026';
+let year = currentYear;
 let selectedId = 'rain';
 let demoLinks = [];
 let layout = { lanes: [], points: [], columns: [], height: 0, right: 0 };
@@ -163,9 +164,9 @@ function redraw() {
   applyAppearance();
 
   const entries = availableEntries();
-  const years = [...new Set(entries.map(entry => entry.date.slice(0, 4)))].sort().reverse();
-  if (!years.includes(year)) year = years[0] || currentDate().slice(0, 4);
-  byId('year').replaceChildren(...(years.length ? years : [year]).map(value => {
+  const years = [...new Set([currentYear, ...entries.map(entry => entry.date.slice(0, 4))])].sort().reverse();
+  if (!years.includes(year)) year = currentYear;
+  byId('year').replaceChildren(...years.map(value => {
     const option = element('option', '', value + ' 年');
     option.value = value;
     option.selected = value === year;
