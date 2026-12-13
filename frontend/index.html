@@ -40,6 +40,7 @@
           <button type="button" id="photo-mode" aria-pressed="true" aria-controls="stage">照片模式</button>
           <button type="button" id="compact-mode" aria-pressed="false" aria-controls="stage">紧凑模式</button>
         </div>
+        <button type="button" id="memories-open" aria-haspopup="dialog">双人回忆 <span id="memory-total"></span></button>
         <span id="demo-label" class="hint">示例日记</span>
         <span id="story-count"></span>
         <div class="paging">
@@ -47,7 +48,7 @@
           <button id="scroll-next" aria-label="向后翻看">›</button>
         </div>
       </div>
-      <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
+      <p class="hint" id="drag-hint">拖动同一天的两个心情扣在一起。点击纽扣，读两个人写的那一天。</p>
       <div class="story-scroll" tabindex="0" aria-label="故事时间线">
         <div id="stage" class="stage">
           <canvas id="ropes" aria-hidden="true"></canvas>
@@ -67,6 +68,23 @@
       <div id="meeting-controls" class="meeting-controls" hidden></div>
     </aside>
   </main>
+  <dialog id="memories" aria-labelledby="memory-title">
+    <div class="reader-top">
+      <h2 id="memory-title">双人回忆</h2>
+      <button type="button" data-close>关闭</button>
+    </div>
+    <div class="memory-tools">
+      <select id="memory-pair" aria-label="选择两位作者"></select>
+      <span id="memory-count"></span>
+    </div>
+    <p id="memory-empty" hidden>还没有扣在一起的日记。两个人在同一天写下共享日记后，拖动心情图标，或在日记详情里选择要配对的那一篇。</p>
+    <div id="memory-pages"></div>
+    <div class="memory-footer">
+      <button id="memory-prev" type="button">‹ 上一次</button>
+      <span id="memory-index" aria-live="polite"></span>
+      <button id="memory-next" type="button">下一次 ›</button>
+    </div>
+  </dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-title">
     <div class="reader-top"><h2 id="settings-title">手册设置</h2><button type="button" data-close>完成</button></div>
     <div id="preferences">
@@ -81,7 +99,7 @@
       <button id="safety" type="button" hidden>日记守护</button>
     </div>
     <p id="signin-hint">登录后可以更换故事线背景、导出日记和检查附件。</p>
-    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.5.0 · 初颜</span></div>
+    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.6.0 · 相遇</span></div>
   </dialog>
   <dialog id="unlock-dialog" aria-labelledby="unlock-title">
     <form id="unlock-form">

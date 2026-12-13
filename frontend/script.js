@@ -18,6 +18,7 @@ const examples = [
   ['cafe', 'xm', '09-06', '又在这家咖啡馆见面了', '笑脸', [222,269,192,151], '两只不同的杯子。我记得你上次也挑了这张靠窗的桌子。'],
   ['rain', 'xm', '10-18', '雨停以前', '平静', [493,271,193,153], '我们在站牌下等了很久。上车以后，车窗上的水珠一直往后跑。\n阿屿把耳机分给我一只。歌放完了，雨还没停。', [1047,290,517,366]],
   ['film', 'xm', '12-05', '今年最后一场电影', '烦恼', [765,270,197,151], '票根折了一个小角，夹回日记本里。'],
+  ['window', 'ay', '09-06', '留给你的窗边座位', '惊喜', null, '提前到了十分钟，刚好等到窗边的位置。'],
   ['train', 'ay', '09-21', '去邻市的路上', '想念', [244,563,200,126], '车窗外的天很干净。想把这段路拍给你。'],
   ['street', 'ay', '10-18', '下雨也很开心', '哭哭', [533,563,199,126], '等车时雨打进伞里了。小满看见我湿掉的袖子，笑了好一会儿。'],
   ['flowers', 'll', '09-29', '路过花市', '惊喜', [295,822,196,118], '买了一束小花，插在喝完的汽水瓶里。'],
@@ -29,7 +30,7 @@ let state = { user: null, needsSetup: false };
 let scope = 'shared';
 let year = currentYear;
 let selectedId = 'rain';
-let demoLinks = [];
+let demoLinks = [{ id: 'rain-street', first: 'rain', second: 'street' }];
 let layout = { lanes: [], points: [], columns: [], height: 0, right: 0 };
 let renderedEntries = new Map();
 let renderedFasteners = [];
@@ -161,6 +162,8 @@ function redraw() {
   }
   byId('story-title').textContent = {shared: '我们的故事线', private: '我的故事线', received: '分享给我的日记'}[scope];
   byId('drag-hint').hidden = scope !== 'shared';
+  byId('memories-open').hidden = scope !== 'shared';
+  if (scope === 'shared') byId('memory-total').textContent = links().length;
   applyAppearance();
 
   const entries = availableEntries();
@@ -218,7 +221,7 @@ function redraw() {
     if (pair.includes(undefined)) return null;
     const node = makeFastener(pair[0].entry.date.slice(5).replace('-', '.') + ' · 见面');
     node.dataset.link = link.id;
-    node.addEventListener('click', () => openEntry(selectedId === link.first ? link.second : link.first, true));
+    node.addEventListener('click', () => openMemories(link.id));
     stage.append(node);
     return { link, pair: pair.sort((a, b) => a.lane.index - b.lane.index), node };
   }).filter(Boolean);
@@ -281,7 +284,7 @@ function addEntry(point) {
 
 function makeFastener(label) {
   const node = element('button', 'fastener');
-  node.setAttribute('aria-label', label + '，切换见面日记');
+  node.setAttribute('aria-label', label + '，打开双人回忆');
   node.append(element('span', 'button-holes'), element('span', 'fastener-label', label));
   return node;
 }
@@ -385,7 +388,9 @@ function showReader() {
   const link = linkFor(entry.id);
   if (link) {
     controls.hidden = false;
-    controls.append(element('span', '', entry.date.slice(5).replace('-', '.') + ' · 见面'));
+    const together = element('button', '', '双人阅读');
+    together.addEventListener('click', () => openMemories(link.id));
+    controls.append(together);
     for (const id of [link.first, link.second]) {
       const peer = entryById(id);
       const button = element('button', '', layout.lanes.find(lane => lane.id === peer.authorId).name);
@@ -396,19 +401,125 @@ function showReader() {
     if (canUnlink(link)) {
       const unlink = element('button', '', '解开纽扣');
       unlink.id = 'unlink';
-      unlink.addEventListener('click', () => updateLink(link));
+      unlink.addEventListener('click', () => {
+        if (confirm('解开这枚纽扣？两篇日记都会保留。')) updateLink(link);
+      });
       controls.append(unlink);
     }
   } else {
     for (const peer of availableEntries().filter(other => canLink(entry, other))) {
       controls.hidden = false;
       const person = layout.lanes.find(lane => lane.id === peer.authorId).name;
-      const attach = element('button', '', '与' + person + '扣在一起');
+      const attach = element('button', '', '与' + person + '的《' + peer.title + '》扣在一起');
       attach.addEventListener('click', () => updateLink(null, entry.id, peer.id));
       controls.append(attach);
     }
   }
 }
+
+const memoryDialog = byId('memories');
+const memoryPair = byId('memory-pair');
+const memoryPages = byId('memory-pages');
+let meetings = [];
+let memoryIndex = 0;
+
+function openMemories(linkId) {
+  if (scope !== 'shared') return;
+  const entries = new Map(availableEntries().map(entry => [entry.id, entry]));
+  const members = state.user ? state.members : demoMembers;
+  const authors = new Map(members.map((member, index) => [member.id, { name: member.name, index }]));
+  const pairs = new Map();
+  meetings = [];
+  for (const link of links()) {
+    const pages = [entries.get(link.first), entries.get(link.second)];
+    if (pages.some(entry => !entry || entry.scope !== 'shared')) continue;
+    pages.sort((a, b) => authors.get(a.authorId).index - authors.get(b.authorId).index);
+    const key = pages.map(page => page.authorId).join('/');
+    const names = pages.map(page => authors.get(page.authorId).name);
+    pairs.set(key, names.join(' 与 '));
+    meetings.push({ id: link.id, date: pages[0].date, pages, key, names });
+  }
+  meetings.sort((a, b) => a.date.localeCompare(b.date));
+  memoryPair.replaceChildren(new Option('全部组合', ''));
+  for (const [key, label] of pairs) memoryPair.add(new Option(label, key));
+  const chosen = meetings.find(item => item.id === linkId);
+  memoryPair.value = chosen?.key || '';
+  const group = currentMeetings();
+  memoryIndex = chosen ? group.indexOf(chosen) : group.length - 1;
+  renderMemory();
+  memoryDialog.showModal();
+}
+
+function currentMeetings() {
+  return memoryPair.value ? meetings.filter(item => item.key === memoryPair.value) : meetings;
+}
+
+function returnToStory(entry) {
+  memoryDialog.close();
+  year = entry.date.slice(0, 4);
+  selectedId = entry.id;
+  redraw();
+  renderedEntries.get(entry.id)?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  openEntry(entry.id, true);
+}
+
+function renderMemory() {
+  const group = currentMeetings();
+  const item = group[memoryIndex];
+  memoryPages.replaceChildren();
+  memoryDialog.scrollTop = 0;
+  byId('memory-empty').hidden = Boolean(item);
+  memoryPair.parentElement.hidden = !item;
+  memoryPages.hidden = !item;
+  byId('memory-index').parentElement.hidden = !item;
+  byId('memory-title').textContent = item ? item.date.replaceAll('-', ' · ') : '双人回忆';
+  if (!item) return;
+  byId('memory-count').textContent = '共 ' + group.length + ' 枚纽扣';
+  byId('memory-index').textContent = (memoryIndex + 1) + ' / ' + group.length;
+  byId('memory-prev').disabled = memoryIndex === 0;
+  byId('memory-next').disabled = memoryIndex === group.length - 1;
+  item.pages.forEach((entry, index) => {
+    const article = element('article', 'memory-page');
+    const author = element('button', 'memory-author');
+    author.append(moodFace(entry), item.names[index]);
+    author.setAttribute('aria-label', '查看' + item.names[index] + '的原文');
+    const open = element('button', 'memory-open', '回到原文 →');
+    for (const button of [author, open]) button.addEventListener('click', () => returnToStory(entry));
+    article.append(author, element('h3', '', entry.title));
+    if (entry.photoMime?.startsWith('video/')) {
+      const video = element('video');
+      video.controls = video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = entry.photo;
+      article.append(video);
+    } else if (entry.photo || entry.crop) {
+      const art = element('div', 'photo-art');
+      art.setAttribute('role', 'img');
+      art.setAttribute('aria-label', entry.title + '的封面');
+      photoArt(art, entry, true);
+      article.append(art);
+    }
+    article.append(element('div', 'memory-text', entry.body), open);
+    memoryPages.append(article);
+  });
+}
+
+byId('memories-open').addEventListener('click', () => openMemories());
+memoryPair.addEventListener('change', () => {
+  memoryIndex = currentMeetings().length - 1;
+  renderMemory();
+});
+for (const [id, step] of [['memory-prev', -1], ['memory-next', 1]]) {
+  byId(id).addEventListener('click', () => {
+    memoryIndex += step;
+    renderMemory();
+  });
+}
+memoryDialog.addEventListener('close', () => {
+  memoryPages.replaceChildren();
+  memoryPair.replaceChildren();
+  meetings = [];
+});
 
 function viewKey() {
   return 'byours:view:' + (state.user?.id || 'demo') + ':' + scope;
@@ -478,8 +589,8 @@ function baseY(lane, x) {
 
 function bounds(point) {
   const peers = layout.points.filter(other => other.lane === point.lane && other !== point);
-  const previous = Math.max(ropeLeft, ...peers.filter(other => other.x < point.x).map(other => other.x + 22));
-  const next = Math.min(layout.right, ...peers.filter(other => other.x > point.x).map(other => other.x - 22));
+  const previous = Math.max(ropeLeft, ...peers.filter(other => other.x < point.x).map(other => (other.x + point.x) / 2));
+  const next = Math.min(layout.right, ...peers.filter(other => other.x > point.x).map(other => (other.x + point.x) / 2));
   return [Math.min(previous, point.x - 1), Math.max(next, point.x + 1)];
 }
 
@@ -603,12 +714,18 @@ function beginDrag(event, point) {
 function moveDrag(event) {
   if (!drag || drag.pointerId !== event.pointerId) return;
   if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 6) return;
+  if (!drag.moved) {
+    for (const candidate of layout.points) {
+      if (canLink(drag.point.entry, candidate.entry)) renderedEntries.get(candidate.entry.id).classList.add('is-eligible');
+    }
+  }
   drag.moved = true;
   const rect = stage.getBoundingClientRect();
   drag.x = (event.clientX - rect.left);
-  drag.y = Math.max(25, Math.min(layout.height - 120, (event.clientY - rect.top)));
+  const pointerY = event.clientY - rect.top;
+  drag.y = Math.max(22, Math.min(layout.height - 22, pointerY));
   drag.target = layout.points.find(point => canLink(drag.point.entry, point.entry) &&
-    Math.hypot((point.x - drag.x), (point.y - drag.y)) <= 45);
+    Math.hypot((point.x - drag.x), (point.y - pointerY)) <= 45);
   if (drag.target && !drag.preview) {
     drag.preview = makeFastener('扣在一起');
     drag.preview.classList.add('is-preview');
@@ -625,6 +742,7 @@ function endDrag(event) {
   const { point, target, moved, preview } = drag;
   drag = null;
   preview?.remove();
+  for (const node of stage.querySelectorAll('.is-eligible')) node.classList.remove('is-eligible');
   if (moved) skipClick = point.entry.id;
   draw();
   if (event.type === 'pointerup' && moved && target) updateLink(null, point.entry.id, target.entry.id);
@@ -642,8 +760,12 @@ async function updateLink(existing, first, second) {
       demoLinks = existing ? demoLinks.filter(link => link !== existing) : [...demoLinks, { id: first + '-' + second, first, second }];
       redraw();
     }
-    if (!existing) openEntry(first);
-    inform(existing ? '已解开纽扣，两条故事线回到原位。' : '已扣在一起，可以在两篇见面日记之间切换。');
+    if (!existing && entryById(first)) {
+      openEntry(first);
+      const knot = renderedFasteners.find(item => item.link.first === first || item.link.second === first);
+      knot?.node.scrollIntoView({ inline: 'center', block: 'nearest' });
+    }
+    inform(existing ? '已解开纽扣，两条故事线回到原位。' : '已扣在一起。点击纽扣，打开双人回忆。');
   } catch (error) {
     inform(error.message);
   } finally {
