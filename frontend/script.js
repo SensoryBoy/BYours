@@ -1040,13 +1040,13 @@ async function attachment(file, visibility) {
   return result.url;
 }
 
-async function imageData(file, sticker = false) {
+async function imageData(file, sticker = false, maxSize = 1280) {
   if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
     throw new Error('请选择 JPG、PNG、WebP 或 GIF 图片。');
   }
   const bitmap = await createImageBitmap(file);
   const image = element('canvas');
-  const factor = Math.min(1, (sticker ? 320 : 1280) / Math.max(bitmap.width, bitmap.height));
+  const factor = Math.min(1, (sticker ? 320 : maxSize) / Math.max(bitmap.width, bitmap.height));
   image.width = Math.max(1, Math.round(bitmap.width * factor));
   image.height = Math.max(1, Math.round(bitmap.height * factor));
   image.getContext('2d').drawImage(bitmap, 0, 0, image.width, image.height);

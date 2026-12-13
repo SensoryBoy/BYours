@@ -310,14 +310,14 @@ async function saveTrip(db, user, input) {
   return json({ id }, 201);
 }
 
-function inlineAsset(url, voice = false) {
+function inlineAsset(url, voice = false, limit = 1.25 * 1024 * 1024) {
   const format = voice ? /^data:(audio\/(?:webm|ogg|mp4))(?:;codecs=[\w.-]+)?;base64,/
     : /^data:(image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|quicktime|webm));base64,/;
   const match = typeof url === 'string' && format.exec(url);
   if (!match) throw new ApiError(415, voice ? '请选择 WebM、Ogg 或 MP4 录音。' : '请上传常用格式的图片或视频。');
   const content = url.slice(match[0].length);
   const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
-  if (content.length * 3 / 4 - padding > 1.25 * 1024 * 1024) throw new ApiError(413, '内嵌附件不能超过 1.25 MB。');
+  if (content.length * 3 / 4 - padding > limit) throw new ApiError(413, limit === 350000 ? '照片不能超过 350 KB。' : '内嵌附件不能超过 1.25 MB。');
   if (content.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(content)) throw new ApiError(400, '附件格式错误。');
   const mime = match[1];
   const head = atob(content.slice(0, 16));
@@ -395,6 +395,139 @@ function inlineResponse(request, asset) {
   const bytes = new Uint8Array(end - start + 1);
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(start + i);
   return new Response(bytes, { status: range ? 206 : 200, headers });
+}
+
+async function promiseList(db, user, today) {
+  const [days, wishes, letters] = await Promise.all([
+    db.prepare(`SELECT id, author_id AS authorId, title, date, kind,
+      CASE WHEN photo IS NOT NULL THEN '/api/promises/days/' || id || '/photo' END AS photo
+      FROM promise_days ORDER BY date`).all(),
+    db.prepare(`SELECT w.id, w.author_id AS authorId, w.title, w.date, w.done, w.note,
+      w.trip_id AS tripId, e.id AS entryId,
+      CASE WHEN w.photo IS NOT NULL THEN '/api/promises/wishes/' || w.id || '/photo' END AS photo
+      FROM promise_wishes w LEFT JOIN entries e ON e.id = w.entry_id AND e.scope = 'shared'
+      AND e.body NOT GLOB 'BYOURS:1:*' ORDER BY w.done, w.rowid DESC`).all(),
+    db.prepare(`SELECT id, author_id AS authorId, recipient_id AS recipientId, title, date, joint,
+      partner_text IS NOT NULL AS contributed, CASE WHEN date <= ? THEN text END AS text,
+      CASE WHEN date <= ? THEN partner_text END AS partnerText, photo IS NOT NULL AS hasPhoto,
+      EXISTS (SELECT 1 FROM letter_audio WHERE letter_id = id) AS hasAudio
+      FROM promise_letters WHERE author_id = ? OR recipient_id = ? ORDER BY date`)
+      .bind(today, today, user.id, user.id).all()
+  ]);
+  return json({
+    today, days: days.results,
+    wishes: wishes.results.map(w => ({ ...w, done: Boolean(w.done) })),
+    letters: letters.results.map(({ joint, contributed, text, partnerText, hasPhoto, hasAudio, ...letter }) => {
+      const opened = letter.date <= today;
+      const path = '/api/promises/letters/' + letter.id;
+      return { ...letter, joint: Boolean(joint), contributed: Boolean(contributed), opened,
+        ...(opened && { text, partnerText, photo: hasPhoto ? path + '/photo' : null, audio: hasAudio ? path + '/audio' : null }) };
+    })
+  });
+}
+
+async function saveWish(db, user, input, id) {
+  const entry = input.entryId ? textField(input.entryId, '日记编号', 64) : null;
+  const trip = input.tripId ? textField(input.tripId, '行程编号', 64) : null;
+  if (entry && !await db.prepare("SELECT id FROM entries WHERE id = ? AND scope = 'shared' AND body NOT GLOB 'BYOURS:1:*'")
+    .bind(entry).first()) throw new ApiError(400, '只能关联共享日记。');
+  if (trip && !await db.prepare('SELECT id FROM trips WHERE id = ?').bind(trip).first()) {
+    throw new ApiError(400, '找不到关联行程。');
+  }
+  if (!id) {
+    const title = textField(input.title, '愿望', 100);
+    const date = input.date ? dateField(input.date) : '';
+    id = crypto.randomUUID();
+    await db.prepare('INSERT INTO promise_wishes (id, author_id, title, date, entry_id, trip_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(id, user.id, title, date, entry, trip).run();
+    return json({ id }, 201);
+  }
+  const { done, note = '' } = input;
+  if (typeof done !== 'boolean') throw new ApiError(400, '请指定愿望完成状态。');
+  if (typeof note !== 'string' || note.length > 2000) throw new ApiError(400, '感想最多 2000 个字符。');
+  const result = await db.prepare(`UPDATE promise_wishes SET done = ?, note = ?, photo = ?,
+    entry_id = CASE WHEN ? THEN ? ELSE entry_id END, trip_id = CASE WHEN ? THEN ? ELSE trip_id END
+    WHERE id = ? AND done <> ?`)
+    .bind(Number(done), done ? note.trim() : '', done ? promisePhoto(input.photo) : null,
+      Number('entryId' in input), entry, Number('tripId' in input), trip, id, Number(done)).run();
+  if (!result.meta.changes) throw new ApiError(409, '愿望已变更，请刷新。');
+  return json({ id });
+}
+
+function promisePhoto(photo) {
+  if (!photo) return null;
+  const asset = inlineAsset(photo, false, 350000);
+  if (asset.mime !== 'image/jpeg') throw new ApiError(415, '请选择 JPEG 图片。');
+  return asset.content;
+}
+
+async function saveLetter(db, user, input, today, id) {
+  if (id) {
+    const text = textField(input.text, '共同信件正文', 12000);
+    const result = await db.prepare(`UPDATE promise_letters SET partner_text = ? WHERE id = ? AND recipient_id = ?
+      AND date > ? AND joint = 1 AND partner_text IS NULL`).bind(text, id, user.id, today).run();
+    if (!result.meta.changes) throw new ApiError(404, '找不到可续写的信件。');
+    return json({ id });
+  }
+  const title = textField(input.title, '信件标题', 100);
+  const date = dateField(input.date);
+  if (date <= today) throw new ApiError(400, '请选择明天或更晚的日期开启。');
+  const recipient = textField(input.recipientId, '收信人', 64);
+  if (!await db.prepare('SELECT id FROM users WHERE id = ?').bind(recipient).first()) {
+    throw new ApiError(400, '找不到收信人。');
+  }
+  const { joint = false, text = '' } = input;
+  if (typeof joint !== 'boolean' || (joint && recipient === user.id)) throw new ApiError(400, '请邀请另一位成员共同写信。');
+  const photo = promisePhoto(input.photo);
+  const voice = input.audio ? inlineAsset(input.audio, true, 1250000) : null;
+  if (typeof text !== 'string' || text.length > 12000) throw new ApiError(400, '信件正文最多 12000 个字符。');
+  if (!text.trim() && !photo && !voice) throw new ApiError(400, '请写下文字或添加照片、语音。');
+  id = crypto.randomUUID();
+  const statements = [db.prepare(`INSERT INTO promise_letters (id, author_id, recipient_id, title, date, text, joint, photo)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, user.id, recipient, title, date, text.trim(), Number(joint), photo)];
+  if (voice) statements.push(db.prepare('INSERT INTO letter_audio (letter_id, mime, content) VALUES (?, ?, ?)')
+    .bind(id, voice.mime, voice.content));
+  await db.batch(statements);
+  return json({ id }, 201);
+}
+
+async function promises(request, db, user, collection, id, media) {
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const { method } = request;
+  if (!collection && method === 'GET') return promiseList(db, user, today);
+  const letter = collection === 'letters';
+  if (media && method === 'GET' && (letter || media === 'photo')) {
+    const query = media === 'audio'
+      ? 'SELECT mime, content FROM promise_letters JOIN letter_audio ON letter_id = id WHERE id = ?'
+      : `SELECT 'image/jpeg' AS mime, photo AS content FROM promise_${collection} WHERE id = ? AND photo IS NOT NULL`;
+    const asset = letter
+      ? await db.prepare(query + ' AND date <= ? AND (author_id = ? OR recipient_id = ?)').bind(id, today, user.id, user.id).first()
+      : await db.prepare(query).bind(id).first();
+    if (!asset) throw new ApiError(404, '找不到附件。');
+    return inlineResponse(request, asset);
+  }
+  if (!media && id && method === 'DELETE') {
+    const query = `DELETE FROM promise_${collection} WHERE id = ? AND author_id = ?`;
+    const result = letter ? await db.prepare(query + ' AND date > ? AND partner_text IS NULL').bind(id, user.id, today).run()
+      : await db.prepare(query).bind(id, user.id).run();
+    if (!result.meta.changes) throw new ApiError(404, '找不到可删除的记录。');
+    return json({ id });
+  }
+  if (!media && method === 'POST') {
+    const input = await readJson(request);
+    if (letter) return saveLetter(db, user, input, today, id);
+    if (collection === 'wishes') return saveWish(db, user, input, id);
+    if (collection === 'days' && !id) {
+      const title = textField(input.title, '纪念日名称', 100);
+      const date = dateField(input.date);
+      if (!['love', 'meet', 'annual', 'once'].includes(input.kind)) throw new ApiError(400, '请选择纪念日类型。');
+      id = crypto.randomUUID();
+      await db.prepare('INSERT INTO promise_days (id, author_id, title, date, kind, photo) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(id, user.id, title, date, input.kind, promisePhoto(input.photo)).run();
+      return json({ id }, 201);
+    }
+  }
+  throw new ApiError(404, '找不到约定。');
 }
 
 async function interact(request, db, user, entryId, action, commentId, audio) {
@@ -532,6 +665,8 @@ async function handle(request, env) {
     return json({ code }, 201);
   }
 
+  const promise = /^\/api\/promises(?:\/(days|letters|wishes)(?:\/([^/]+)(?:\/(photo|audio))?)?)?$/.exec(path);
+  if (promise) return promises(request, db, user, ...promise.slice(1));
   if (method === 'POST' && path === '/api/entries') return saveEntry(env, user, await readJson(request));
   const interaction = /^\/api\/entries\/([^/]+)\/(?:(interactions|reaction)|comments\/([^/]+)(\/audio)?|comments)$/.exec(path);
   if (interaction) {

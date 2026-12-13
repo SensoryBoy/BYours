@@ -20,6 +20,10 @@
   <link rel="stylesheet" href="album.css">
   <link rel="stylesheet" href="timepages.css">
   <link rel="stylesheet" href="travel.css">
+  <link rel="stylesheet" href="promises.css">
+  <link rel="stylesheet" href="letters.css">
+  <script src="letters.js" defer></script>
+  <script src="promises.js" defer></script>
 </head>
 <body>
   <header class="site-header">
@@ -29,6 +33,7 @@
       <button id="private" type="button">我的日记</button>
       <button id="received" type="button" hidden>分享给我</button>
       <button id="discover" type="button">拾光</button>
+      <button id="promises" type="button">约定</button>
     </nav>
     <div class="header-actions">
       <button id="account-button" type="button">登录</button>
@@ -42,6 +47,9 @@
     <nav id="collection-tabs" aria-label="拾光">
       <button data-panel="map">足迹地图</button><button data-panel="album">拾光相册</button>
       <button data-panel="calendar">心情日历</button><button data-panel="search">日记搜索</button>
+    </nav>
+    <nav id="promise-tabs" aria-label="约定" hidden>
+      <button data-page="days">纪念日</button><button data-page="letters">未来信</button><button data-page="wishes">共同愿望</button>
     </nav>
     <section id="collection-body"></section>
   </main>
@@ -131,7 +139,7 @@
       <button id="safety" type="button" hidden>日记守护</button>
     </div>
     <p id="signin-hint">登录后可以更换故事线背景、导出日记和检查附件。</p>
-    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.8.0 · 心语</span></div>
+    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.9.0 · 约定</span></div>
   </dialog>
   <dialog id="unlock-dialog" aria-labelledby="unlock-title">
     <form id="unlock-form">

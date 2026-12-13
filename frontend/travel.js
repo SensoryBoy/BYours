@@ -24,6 +24,7 @@ const demoTrips = [
 }));
 
 function leaveCollection() {
+  closePromises();
   clearInterval(playback);
   collection.hidden = true;
   journalLayout.hidden = false;
@@ -73,6 +74,7 @@ function viewContext(){
   };
 }
 function selectPanel(name){
+  closePromises();
   clearInterval(playback);
   panel=name;
   collection.hidden=false;
@@ -113,6 +115,7 @@ document.addEventListener('visibilitychange',async()=>{
   }catch{
     state.entries=state.entries.filter(e=>!readers.includes(e));
   }
+  if(!promiseTabs.hidden)return;
   document.querySelector('.album-viewer[open]')?.close();
   if(!collection.hidden)selectPanel(panel);
   else redraw();
