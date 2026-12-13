@@ -4,6 +4,14 @@ import { fileURLToPath } from 'node:url';
 
 const project = new URL('../', import.meta.url);
 const frontendFiles = [
+  ['/atlas.js', 'text/javascript; charset=utf-8'],
+  ['/album.js', 'text/javascript; charset=utf-8'],
+  ['/timepages.js', 'text/javascript; charset=utf-8'],
+  ['/travel.js', 'text/javascript; charset=utf-8'],
+  ['/album.css', 'text/css; charset=utf-8'],
+  ['/timepages.css', 'text/css; charset=utf-8'],
+  ['/travel.css', 'text/css; charset=utf-8'],
+
   ['/index.html', 'text/html; charset=utf-8'],
   ['/styles.css', 'text/css; charset=utf-8'],
   ['/script.js', 'text/javascript; charset=utf-8'],
@@ -42,7 +50,7 @@ export function serveFrontend(assets, request) {
       'Cache-Control': 'no-cache',
       'Content-Type': asset.contentType,
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'",
     },
   });
 }

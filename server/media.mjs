@@ -18,14 +18,18 @@ function originalId(url) {
   return match && !match[2] ? match[1] : null;
 }
 
-export async function validateMedia(env, user, url, expectedType, storage) {
+export async function mediaMime(env, user, url, storage) {
   const id = originalId(url);
-  if (!id || !user) return false;
+  if (!id || !user) return null;
   const item = await env.DB.prepare('SELECT mime, storage FROM media WHERE id = ? AND owner_id = ? AND deleting = 0')
     .bind(id, user.id).first();
-  if (!item || (storage && item.storage !== storage)) return false;
-  if (expectedType === 'sealed') return item.mime === sealedType;
-  return item.mime !== sealedType && (!expectedType || item.mime.startsWith(expectedType + '/'));
+  return !item || (storage && item.storage !== storage) ? null : item.mime;
+}
+
+export async function validateMedia(env, user, url, expectedType, storage) {
+  const mime = await mediaMime(env, user, url, storage);
+  if (expectedType === 'sealed') return mime === sealedType;
+  return Boolean(mime && mime !== sealedType && (!expectedType || mime.startsWith(expectedType + '/')));
 }
 
 async function originalStatus(env, drive, item) {
@@ -47,6 +51,9 @@ export async function mediaHealth(env, user, offset) {
     SELECT id AS entryId, photo AS url, 0 AS slot FROM entries WHERE author_id = ?1 AND photo GLOB '/api/media/*'
     UNION ALL
     SELECT id, sticker, 1 FROM entries WHERE author_id = ?1 AND sticker GLOB '/api/media/*'
+    UNION ALL
+    SELECT e.id, a.media_url, a.rowid + 2 FROM gallery_assets a JOIN entries e ON e.id = a.entry_id
+    WHERE e.author_id = ?1 AND a.media_url IS NOT NULL
   )
   SELECT a.entryId, m.id, m.storage, m.drive_id FROM attachments a
   LEFT JOIN media m ON m.id = substr(a.url, 12) AND m.owner_id = ?1 AND m.deleting = 0
@@ -135,7 +142,19 @@ async function download(request, env, user, id, thumbnail) {
         OR (e.scope = 'private' AND (e.photo = ? OR e.sticker = ?)
           AND EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))
       )
-    ))`).bind(thumbnail ? 1 : 0, id, user.id, sealedType, url, url, url, url, user.id).first();
+      UNION ALL
+      SELECT 1 FROM gallery_assets a
+      LEFT JOIN trips t ON t.id = a.trip_id
+      LEFT JOIN entries e ON e.id = a.entry_id
+      WHERE a.media_url = ? AND (
+        (t.author_id = media.owner_id AND media.storage = 'drive')
+        OR (e.author_id = media.owner_id AND (
+          (e.scope = 'shared' AND media.storage = 'drive')
+          OR (e.scope = 'private' AND media.storage = 'private' AND EXISTS
+            (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))
+        ))
+      )
+    ))`).bind(thumbnail ? 1 : 0, id, user.id, sealedType, url, url, url, url, user.id, url, user.id).first();
   if (!item || (thumbnail && item.mime === sealedType)) return mediaError(404, '找不到该文件。');
 
   const headers = new Headers({
@@ -188,7 +207,8 @@ export async function cleanupMedia(env, user, url) {
     AND NOT EXISTS (SELECT 1 FROM entries WHERE photo = ? OR sticker = ?)
     AND NOT EXISTS (SELECT 1 FROM stickers WHERE url = ?)
     AND NOT EXISTS (SELECT 1 FROM appearances WHERE background = ?)
-    RETURNING storage, drive_id, has_thumbnail AND thumbnail IS NULL AS r2_thumbnail`).bind(id, user.id, url, url, url, url).first();
+    AND NOT EXISTS (SELECT 1 FROM gallery_assets WHERE media_url = ?)
+    RETURNING storage, drive_id, has_thumbnail AND thumbnail IS NULL AS r2_thumbnail`).bind(id, user.id, url, url, url, url, url).first();
   if (!item) return;
   if (item.r2_thumbnail) await env.THUMBNAILS.delete(id);
   if (item.storage === 'private') await env.THUMBNAILS.delete('originals/' + id);

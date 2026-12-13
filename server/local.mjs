@@ -22,9 +22,10 @@ if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: t
 
 const sqlite = new DatabaseSync(databasePath);
 const version = sqlite.prepare('PRAGMA user_version').get().user_version;
-if (version < 2) {
-  const schema = readFileSync(new URL(version === 0 ? 'schema.sql' : 'permissions.sql', import.meta.url), 'utf8');
-  sqlite.exec(`BEGIN; ${schema} PRAGMA user_version = 2; COMMIT;`);
+if (version < 3) {
+  const files = version === 0 ? ['schema.sql'] : version === 1 ? ['permissions.sql', 'travel.sql'] : ['travel.sql'];
+  const schema = files.map(file => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n');
+  sqlite.exec(`BEGIN; ${schema} PRAGMA user_version = 3; COMMIT;`);
 }
 
 const executeStatement = Symbol('execute statement');

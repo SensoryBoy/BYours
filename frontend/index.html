@@ -11,6 +11,13 @@
   <script src="vault.js" defer></script>
   <script src="export.js" defer></script>
   <script src="script.js" defer></script>
+  <script src="atlas.js" defer></script>
+  <script src="album.js" defer></script>
+  <script src="timepages.js" defer></script>
+  <script src="travel.js" defer></script>
+  <link rel="stylesheet" href="album.css">
+  <link rel="stylesheet" href="timepages.css">
+  <link rel="stylesheet" href="travel.css">
 </head>
 <body>
   <header class="site-header">
@@ -19,6 +26,7 @@
       <button id="shared" type="button" aria-current="page">共享故事</button>
       <button id="private" type="button">我的日记</button>
       <button id="received" type="button" hidden>分享给我</button>
+      <button id="discover" type="button">拾光</button>
     </nav>
     <div class="header-actions">
       <button id="account-button" type="button">登录</button>
@@ -28,6 +36,13 @@
       <button id="write" class="primary" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 16 17 3l4 4-13 13-5 1zM14 6l4 4"/></svg>写日记</button>
     </div>
   </header>
+  <main id="collection" hidden>
+    <nav id="collection-tabs" aria-label="拾光">
+      <button data-panel="map">足迹地图</button><button data-panel="album">拾光相册</button>
+      <button data-panel="calendar">心情日历</button><button data-panel="search">日记搜索</button>
+    </nav>
+    <section id="collection-body"></section>
+  </main>
   <main class="layout">
     <section class="story" aria-labelledby="story-title">
       <div class="folio">恋爱日记手册<span></span> <span id="folio-year"></span></div>
@@ -63,6 +78,7 @@
       <div id="detail-mood" class="detail-mood"></div>
       <div class="detail-photo photo-art" id="detail-photo" role="img"></div>
       <video id="detail-video" controls playsinline preload="metadata" hidden></video>
+      <div id="extra-photos"></div>
       <div id="detail-body"></div>
       <button type="button" class="primary" id="unlock" hidden>解锁阅读</button>
       <div id="meeting-controls" class="meeting-controls" hidden></div>
@@ -99,7 +115,7 @@
       <button id="safety" type="button" hidden>日记守护</button>
     </div>
     <p id="signin-hint">登录后可以更换故事线背景、导出日记和检查附件。</p>
-    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.6.0 · 相遇</span></div>
+    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.7.0 · 拾光</span></div>
   </dialog>
   <dialog id="unlock-dialog" aria-labelledby="unlock-title">
     <form id="unlock-form">
@@ -178,6 +194,8 @@
       <fieldset><legend>心情</legend><div id="editor-moods" class="moods"></div></fieldset>
       <div class="stickers"><span>我的表情包</span><div id="editor-stickers"></div><button id="sticker-button" type="button">添加表情包</button><input id="sticker-file" type="file" accept="image/*" hidden></div>
       <label><span id="attachment-label">日记封面</span><input name="photo" type="file" accept="image/*"></label>
+      <label id="more-label">追加照片或视频（可多选）<input type="file" multiple id="more-files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"></label>
+      <label id="cover-label" hidden>选择封面<select id="pick-cover"></select></label>
       <p class="hint" id="storage-hint" hidden></p>
       <p class="form-error" role="alert"></p>
       <div class="dialog-actions"><button id="delete-entry" type="button" hidden>删除</button><button type="button" data-close>取消</button><button class="primary" type="submit">保存日记</button></div>

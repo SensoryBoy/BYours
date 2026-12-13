@@ -381,6 +381,7 @@ function showReader() {
     photo.setAttribute('aria-label', entry.title + '的封面');
   }
   byId('detail-body').replaceChildren(...(!locked && entry?.body ? entry.body.split(/\r?\n/) : []).map(text => element('p', '', text)));
+  showExtraPhotos(entry);
   const controls = byId('meeting-controls');
   controls.replaceChildren();
   controls.hidden = true;
@@ -951,6 +952,12 @@ function updateAttachment() {
   byId('access').hidden = shared || sealed;
   byId('draft-bar').hidden = sealed;
   byId('sticker-button').hidden = sealed;
+  byId('more-label').hidden = sealed;
+  updateCoverPicker();
+  if (editing?.assets?.length) {
+    byId('seal').disabled = true;
+    byId('vault-toggle').title = '请先移除追加附件，再设置加密或更改可见范围';
+  } else byId('vault-toggle').title = '';
   if (sealed) {
     byId('storage-hint').hidden = true;
     byId('destination').textContent = state.driveConnected ? '浏览器加密后存入创建者的 Google Drive。'
@@ -968,6 +975,11 @@ function updateAttachment() {
 }
 
 byId('seal').addEventListener('change', () => {
+  if (byId('seal').checked && byId('more-files').files.length) {
+    byId('seal').checked = false;
+    byId('entry-form').querySelector('.form-error').textContent = '加密日记只支持一份封面附件。请先清空追加的照片或视频。';
+    return;
+  }
   if (byId('seal').checked) {
     if (!byId('restore-draft').hidden && !confirm('启用加密会清除尚未恢复的明文草稿。确定继续吗？')) {
       byId('seal').checked = false;
@@ -1138,7 +1150,7 @@ async function loadReceived() {
 }
 byId('received').addEventListener('click', loadReceived);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && scope === 'received' && !document.querySelector('dialog[open]')) loadReceived();
+  if (!document.hidden && byId('collection').hidden && scope === 'received' && !document.querySelector('dialog[open]')) loadReceived();
 });
 byId('shared').addEventListener('click', () => { scope = 'shared'; redraw(); });
 byId('private').addEventListener('click', () => {
@@ -1147,7 +1159,7 @@ byId('private').addEventListener('click', () => {
   redraw();
 });
 byId('year').addEventListener('change', event => { year = event.target.value; redraw(); });
-async function openEditor(id) {
+async function openEditor(id, date) {
   if (!state.user) return accountDialog('login');
   try {
     const latest = await api('state');
@@ -1157,6 +1169,7 @@ async function openEditor(id) {
     state = latest;
     if (isLocked(entry)) return redraw();
     editEntry(entry);
+    if (date) byId('entry-form').elements.date.value = date;
   } catch (error) { inform(error.message); }
 }
 byId('write').addEventListener('click', () => openEditor());
@@ -1165,6 +1178,7 @@ byId('account-button').addEventListener('click', async () => {
   if (!state.user) return accountDialog('login');
   try {
     await api('logout', 'POST');
+    leaveCollection();
     for (const key of Object.keys(draftStorage || {})) {
       if (key.startsWith('byours:draft:' + state.user.id + ':')) draftStorage.removeItem(key);
     }
@@ -1184,6 +1198,7 @@ byId('account-form').addEventListener('submit', event => {
     await api(accountMode, 'POST', Object.fromEntries(new FormData(form)));
     form.reset();
     byId('account-dialog').close();
+    leaveCollection();
     await refresh();
   });
 });
@@ -1203,11 +1218,20 @@ byId('entry-form').addEventListener('submit', event => {
       scope = 'private';
       year = sealed.date.slice(0, 4);
       selectedId = result.id;
+      leaveCollection();
       byId('entry-dialog').close();
       await refresh();
       inform('已加密保存，请妥善保管本篇口令。');
       return;
     }
+    const extras = Array.from(byId('more-files').files);
+    const choice = byId('pick-cover').value;
+    if (choice && extras.length) {
+      const cover = extras.splice(Number(choice), 1)[0];
+      if (fields.photo.size) extras.unshift(fields.photo);
+      fields.photo = cover;
+    }
+    if (editing?.assets?.length && editing.scope !== fields.scope) throw new Error('请先在相册移除追加附件，再更改可见范围。');
     let photo = editing?.photo || null;
     if (fields.photo.size) photo = await attachment(fields.photo, fields.scope);
     else if (photo?.startsWith('/api/media/') && editing.scope !== fields.scope) {
@@ -1222,8 +1246,13 @@ byId('entry-form').addEventListener('submit', event => {
     scope = entry.scope;
     year = entry.date.slice(0, 4);
     selectedId = result.id;
+    leaveCollection();
     byId('entry-dialog').close();
     await refresh();
+    if (extras.length) {
+      try { await uploadAssets({ ...entry, id: result.id }, extras); }
+      catch (error) { inform('正文已保存。' + error.message); return; }
+    }
     inform('日记已保存。');
   });
 });
@@ -1298,4 +1327,4 @@ if (driveResult) {
   history.replaceState(null, '', location.pathname);
   inform(driveResult === 'connected' ? 'Google Drive 已连接。' : '授权失败，请重新连接 Google Drive。');
 }
-refresh().catch(error => { redraw(); inform('连接日记服务失败。' + error.message); });
+document.addEventListener('DOMContentLoaded', () => refresh().catch(error => { redraw(); inform('连接日记服务失败。' + error.message); }));

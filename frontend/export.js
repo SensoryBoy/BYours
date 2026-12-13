@@ -6,7 +6,7 @@ async function exportJournal(entries, onProgress) {
 
   async function inlineMedia(value) {
     if (/^data:(image|video)\//i.test(value)) return value;
-    if (!mediaPath.test(value)) return null;
+    if (!mediaPath.test(value) && !/^\/api\/assets\/[a-f0-9-]{36}$/.test(value)) return null;
     const response = await fetch(value, { mode: 'same-origin', redirect: 'error' });
     if (!response.ok) return null;
     const blob = await response.blob();
@@ -27,6 +27,12 @@ async function exportJournal(entries, onProgress) {
     for (const field of ['photo', 'sticker']) {
       record[field] = entry[field] ? await inlineMedia(entry[field]).catch(() => null) : null;
       if (entry[field] && !record[field]) missing.push(field);
+    }
+    record.assets = [];
+    for (const asset of entry.assets || []) {
+      const data = await inlineMedia(asset.url).catch(() => null);
+      record.assets.push({ id: asset.id, mime: asset.mime, data });
+      if (!data) missing.push(asset.id);
     }
     if (missing.length) record.missing = missing;
     omitted += missing.length;

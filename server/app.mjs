@@ -149,14 +149,21 @@ async function appearance(env, user) {
   return saved ?? { ...DEFAULT_APPEARANCE, background: user.owner ? env.INITIAL_BACKGROUND ?? null : null };
 }
 
+function assetList(parent) {
+  const key = parent === 'trips' ? 'trip_id' : 'entry_id';
+  return `(SELECT json_group_array(json_object('id', id, 'mime', mime, 'url', coalesce(media_url, '/api/assets/' || id)))
+    FROM gallery_assets WHERE ${key} = ${parent}.id) AS assets`;
+}
+
 async function readerState(env, user) {
   const { DB: db } = env;
   const mediaType = env.media
     ? ", (SELECT mime FROM media WHERE id = substr(entries.photo, 12)) AS photoMime"
     : '';
-  const [members, entries, links, stickers, preferences, driveConnected] = await Promise.all([
+  const [members, entries, links, stickers, preferences, driveConnected, trips] = await Promise.all([
     db.prepare('SELECT id, name FROM users ORDER BY owner DESC, rowid').all(),
     db.prepare(`SELECT id, author_id AS authorId, date, title, body, mood, scope, photo, sticker ${mediaType},
+        ${assetList('entries')},
         CASE WHEN author_id = ? AND scope = 'private' THEN
           (SELECT json_group_array(reader_id) FROM entry_readers WHERE entry_id = entries.id)
         END AS readers
@@ -166,11 +173,18 @@ async function readerState(env, user) {
     db.prepare('SELECT id, first_id AS first, second_id AS second FROM links').all(),
     db.prepare('SELECT id, name, url FROM stickers WHERE user_id = ? ORDER BY rowid').bind(user.id).all(),
     appearance(env, user),
-    env.drive?.driveConnected(env)
+    env.drive?.driveConnected(env),
+    db.prepare(`SELECT id, author_id AS authorId, member_ids AS memberIds, origin AS "from", destination AS "to",
+        start_date AS start, end_date AS "end", mode, note, ${assetList('trips')}
+      FROM trips ORDER BY start_date, rowid`).all()
   ]);
   return json({
     user: presentUser(user), members: members.results,
+    trips: trips.results.map(trip => ({
+      ...trip, memberIds: JSON.parse(trip.memberIds), assets: JSON.parse(trip.assets)
+    })),
     entries: entries.results.map(({ readers, ...entry }) => {
+      entry.assets = JSON.parse(entry.assets);
       if (readers) entry.readerIds = JSON.parse(readers);
       return entry;
     }),
@@ -241,8 +255,12 @@ async function saveEntry(env, user, input) {
   let previous;
   if (updating) {
     if (typeof id !== 'string') throw new ApiError(400, '日记编号无效。');
-    previous = await db.prepare('SELECT photo FROM entries WHERE id = ? AND author_id = ?').bind(id, user.id).first();
+    previous = await db.prepare(`SELECT photo, scope, EXISTS (SELECT 1 FROM gallery_assets WHERE entry_id = entries.id) AS hasAssets
+      FROM entries WHERE id = ? AND author_id = ?`).bind(id, user.id).first();
     if (!previous) throw new ApiError(404, '找不到可编辑的日记。');
+    if (previous.hasAssets && (sealed || scope !== previous.scope)) {
+      throw new ApiError(409, '请先移除相册里的额外附件，再加密或切换日记本。');
+    }
     statements.push(db.prepare(`UPDATE entries SET date = ?, title = ?, body = ?, mood = ?, scope = ?, photo = ?, sticker = ?
       WHERE id = ? AND author_id = ? AND (? OR body NOT GLOB 'BYOURS:1:*')`).bind(...values, id, user.id, Number(sealed)));
     statements.push(db.prepare('DELETE FROM entry_readers WHERE entry_id = ?').bind(id));
@@ -260,6 +278,126 @@ async function saveEntry(env, user, input) {
   if (!result.meta.changes) throw new ApiError(404, '找不到可编辑的日记。');
   if (previous?.photo !== photo) await releaseMedia(env, user, previous?.photo);
   return json({ id: entryId }, updating ? 200 : 201);
+}
+
+async function saveTrip(db, user, input) {
+  const { memberIds, mode, note = '' } = input;
+  const from = textField(input.from, '出发地', 64);
+  const to = textField(input.to, '目的地', 64);
+  const start = dateField(input.start);
+  const end = dateField(input.end);
+  if (end < start) throw new ApiError(400, '行程结束日期不能早于开始日期。');
+  if (!['飞机', '高铁', '自驾', '汽车', '其他'].includes(mode)) throw new ApiError(400, '请选择出行方式。');
+  if (typeof note !== 'string' || note.length > 2000) throw new ApiError(400, '备注最多 2000 个字符。');
+  if (!Array.isArray(memberIds) || !memberIds.includes(user.id) || memberIds.some(id => typeof id !== 'string')) {
+    throw new ApiError(400, '行程成员须包含本人。');
+  }
+  const members = JSON.stringify(memberIds);
+  const count = await db.prepare('SELECT count(*) AS n FROM users WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(members).first('n');
+  if (count !== memberIds.length) throw new ApiError(400, '成员不存在或重复。');
+  const values = [members, from, to, start, end, mode, note.trim()];
+  if (input.id) {
+    const id = textField(input.id, '行程编号', 64);
+    const result = await db.prepare(`UPDATE trips SET member_ids = ?, origin = ?, destination = ?, start_date = ?, end_date = ?, mode = ?, note = ?
+      WHERE id = ? AND author_id = ?`).bind(...values, id, user.id).run();
+    if (!result.meta.changes) throw new ApiError(404, '找不到可编辑的行程。');
+    return json({ id });
+  }
+  const id = crypto.randomUUID();
+  await db.prepare(`INSERT INTO trips (id, author_id, member_ids, origin, destination, start_date, end_date, mode, note)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(id, user.id, ...values).run();
+  return json({ id }, 201);
+}
+
+function inlineAsset(url) {
+  const match = /^data:(image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|quicktime|webm));base64,/.exec(url);
+  if (!match) throw new ApiError(415, '请上传常用格式的图片或视频。');
+  const content = url.slice(match[0].length);
+  const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+  if (content.length * 3 / 4 - padding > 1.25 * 1024 * 1024) throw new ApiError(413, '内嵌附件不能超过 1.25 MB。');
+  if (content.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(content)) throw new ApiError(400, '附件格式错误。');
+  const mime = match[1];
+  const head = atob(content.slice(0, 16));
+  const valid = {
+    'image/jpeg': head.startsWith('\xff\xd8\xff'),
+    'image/png': head.startsWith('\x89PNG\r\n\x1a\n'),
+    'image/gif': /^GIF8[79]a/.test(head),
+    'image/webp': head.startsWith('RIFF') && head.slice(8) === 'WEBP',
+    'video/webm': head.startsWith('\x1a\x45\xdf\xa3'),
+    'video/mp4': head.slice(4) === 'ftyp',
+    'video/quicktime': head.slice(4) === 'ftyp'
+  };
+  if (!valid[mime]) throw new ApiError(415, '附件内容与文件类型不符。');
+  return { content, mime };
+}
+
+async function addAsset(env, user, input) {
+  const { tripId = null, entryId = null, url } = input;
+  if (Boolean(tripId) === Boolean(entryId) || typeof url !== 'string') throw new ApiError(400, '请选择一个附件归属。');
+  const db = env.DB;
+  const parentId = textField(tripId || entryId, '归属编号', 64);
+  const parent = tripId ? "SELECT 'shared' AS scope FROM trips WHERE id = ? AND author_id = ?"
+    : "SELECT scope FROM entries WHERE id = ? AND author_id = ? AND body NOT GLOB 'BYOURS:1:*'";
+  const scope = await db.prepare(parent).bind(parentId, user.id).first('scope');
+  if (!scope) throw new ApiError(404, '只能给自己的行程和未加密日记添加附件。');
+  let mediaUrl = null;
+  let content = null;
+  let mime;
+  if (url.startsWith('/api/media/')) {
+    mime = await env.media?.mediaMime(env, user, url, scope === 'private' ? 'private' : 'drive');
+    if (!mime || !/^(image|video)\//.test(mime)) throw new ApiError(400, '无法使用此附件。');
+    mediaUrl = url;
+  } else {
+    ({ content, mime } = inlineAsset(url));
+  }
+  const id = crypto.randomUUID();
+  const result = await db.prepare(`INSERT INTO gallery_assets (id, trip_id, entry_id, mime, media_url, content)
+    SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM (${parent}) WHERE scope = ?)`)
+    .bind(id, tripId ? parentId : null, entryId ? parentId : null, mime, mediaUrl, content, parentId, user.id, scope).run();
+  if (!result.meta.changes) throw new ApiError(409, '日记或行程已变动，请刷新后重试。');
+  return json({ id }, 201);
+}
+
+async function readAsset(request, db, user, id) {
+  const asset = await db.prepare(`SELECT a.content, a.mime FROM gallery_assets a
+    LEFT JOIN entries e ON a.entry_id = e.id
+    WHERE a.id = ? AND a.content IS NOT NULL AND (a.trip_id IS NOT NULL OR e.author_id = ? OR e.scope = 'shared'
+      OR EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))`)
+    .bind(id, user.id, user.id).first();
+  if (!asset) throw new ApiError(404, '找不到附件。');
+  const binary = atob(asset.content);
+  const size = binary.length;
+  const headers = new Headers({
+    'Cache-Control': 'private, no-store', 'Content-Type': asset.mime, 'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin', 'Accept-Ranges': 'bytes'
+  });
+  const range = request.headers.get('Range');
+  let start = 0;
+  let end = size - 1;
+  if (range) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!match || (!match[1] && !match[2])) return new Response(null, { status: 416 });
+    start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+    if (match[1] && match[2]) end = Math.min(end, Number(match[2]));
+    if (start > end) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + size } });
+    headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+  }
+  const bytes = new Uint8Array(end - start + 1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(start + i);
+  return new Response(bytes, { status: range ? 206 : 200, headers });
+}
+
+async function deleteWithAssets(env, user, id, trip) {
+  const table = trip ? 'trips' : 'entries';
+  const key = trip ? 'trip_id' : 'entry_id';
+  const { results } = await env.DB.prepare(`SELECT media_url FROM gallery_assets WHERE ${key} = ? AND media_url IS NOT NULL`).bind(id).all();
+  const deleted = await env.DB.prepare(`DELETE FROM ${table} WHERE id = ? AND author_id = ? RETURNING ${trip ? 'id' : 'photo'}`)
+    .bind(id, user.id).first();
+  if (!deleted) throw new ApiError(404, trip ? '找不到可删除的行程。' : '找不到可删除的日记。');
+  await releaseMedia(env, user, deleted.photo);
+  for (const asset of results) await releaseMedia(env, user, asset.media_url);
+  return json({ ok: true });
 }
 
 async function createLink(db, user, input) {
@@ -335,10 +473,23 @@ async function handle(request, env) {
 
   if (method === 'POST' && path === '/api/entries') return saveEntry(env, user, await readJson(request));
   if (method === 'DELETE' && path.startsWith('/api/entries/')) {
-    const result = await db.prepare('DELETE FROM entries WHERE id = ? AND author_id = ? RETURNING photo')
-      .bind(path.slice('/api/entries/'.length), user.id).first();
-    if (!result) throw new ApiError(404, '找不到可删除的日记。');
-    await releaseMedia(env, user, result.photo);
+    return deleteWithAssets(env, user, path.slice('/api/entries/'.length), false);
+  }
+  if (method === 'POST' && path === '/api/trips') return saveTrip(db, user, await readJson(request));
+  if (method === 'DELETE' && path.startsWith('/api/trips/')) {
+    return deleteWithAssets(env, user, path.slice('/api/trips/'.length), true);
+  }
+  if (method === 'POST' && path === '/api/assets') return addAsset(env, user, await readJson(request));
+  if (method === 'GET' && path.startsWith('/api/assets/')) {
+    return readAsset(request, db, user, path.slice('/api/assets/'.length));
+  }
+  if (method === 'DELETE' && path.startsWith('/api/assets/')) {
+    const result = await db.prepare(`DELETE FROM gallery_assets WHERE id = ? AND (
+      EXISTS (SELECT 1 FROM entries WHERE id = gallery_assets.entry_id AND author_id = ?)
+      OR EXISTS (SELECT 1 FROM trips WHERE id = gallery_assets.trip_id AND author_id = ?)
+    ) RETURNING media_url`).bind(path.slice('/api/assets/'.length), user.id, user.id).first();
+    if (!result) throw new ApiError(404, '找不到可删除的附件。');
+    await releaseMedia(env, user, result.media_url);
     return json({ ok: true });
   }
 

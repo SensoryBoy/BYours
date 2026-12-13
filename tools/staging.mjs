@@ -61,7 +61,7 @@ try {
     const db = wrangler('d1', 'info', name, '--json');
     if (db.name !== name || !db.uuid) throw new Error('找不到独立测试库，已停止。');
     mkdirSync(join(work, 'assets'));
-    for (const file of ['index.html', 'script.js', 'export.js', 'vault.js', 'styles.css', 'diary.svg', 'diary.webmanifest']) {
+    for (const file of ['index.html', 'script.js', 'export.js', 'vault.js', 'atlas.js', 'album.js', 'timepages.js', 'travel.js', 'album.css', 'timepages.css', 'travel.css', 'styles.css', 'diary.svg', 'diary.webmanifest']) {
       copyFileSync(join(root, 'frontend', file), join(work, 'assets', file));
     }
     appendFileSync(join(work, 'assets/styles.css'), '\n.brand::after { content: " · 测试站"; color: #884960; }\n');
