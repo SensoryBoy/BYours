@@ -10,7 +10,7 @@ async function exportJournal(entries, onProgress) {
     const response = await fetch(value, { mode: 'same-origin', redirect: 'error' });
     if (!response.ok) return null;
     const blob = await response.blob();
-    if (!blob.size || !/^(image|video)\//.test(blob.type)) return null;
+    if (!blob.size || (blob.type !== 'application/octet-stream' && !/^(image|video)\//.test(blob.type))) return null;
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="manifest" href="diary.webmanifest">
   <link rel="icon" href="diary.svg">
+  <script src="vault.js" defer></script>
   <script src="export.js" defer></script>
   <script src="script.js" defer></script>
 </head>
@@ -43,7 +44,7 @@
         <label id="opacity-control" hidden>图片不透明度 <input id="opacity" type="range" min="0" max="100" value="24"><output id="opacity-value">24%</output></label>
         <span id="demo-label" class="hint">示例日记</span>
         <button id="safety" type="button" hidden>日记守护</button>
-        <span class="version-badge">v0.3.0 · 私语</span>
+        <span class="version-badge">v0.4.0 · 珍藏</span>
       </div>
       <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
       <div class="story-scroll" tabindex="0" aria-label="故事时间线">
@@ -61,9 +62,26 @@
       <div class="detail-photo photo-art" id="detail-photo" role="img"></div>
       <video id="detail-video" controls playsinline preload="metadata" hidden></video>
       <div id="detail-body"></div>
+      <button type="button" class="primary" id="unlock" hidden>解锁阅读</button>
       <div id="meeting-controls" class="meeting-controls" hidden></div>
     </aside>
   </main>
+  <dialog id="unlock-dialog" aria-labelledby="unlock-title">
+    <form id="unlock-form">
+      <h2 id="unlock-title">加密日记</h2>
+      <label>本篇口令<input id="unlock-key" type="password" required autocomplete="off"></label>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" data-close>取消</button><button class="primary" type="submit">解锁</button></div>
+    </form>
+    <section id="unlocked" hidden>
+      <h2 id="secret-title"></h2>
+      <p id="secret-meta"></p>
+      <img id="secret-photo" alt="加密日记的封面" hidden>
+      <video id="secret-video" controls playsinline hidden></video>
+      <p id="secret-text"></p>
+      <div class="dialog-actions"><button type="button" id="edit-secret">编辑</button><button class="primary" type="button" data-close>锁上</button></div>
+    </section>
+  </dialog>
   <dialog id="account-dialog">
     <form id="account-form">
       <h2 id="account-title">登录日记本</h2>
@@ -105,6 +123,16 @@
         <label>日期<input name="date" required type="date"></label>
         <label>日记本<select name="scope"><option value="private">我的日记 · 自选读者</option><option value="shared">共享故事 · 全员可见</option></select></label>
       </div>
+      <label id="vault-toggle"><input type="checkbox" id="seal"> 用独立口令加密这篇日记</label>
+      <fieldset id="keys" hidden disabled>
+        <legend>仅自己可解锁</legend>
+        <p class="hint" id="destination"></p>
+        <p class="hint">保留日期，停止暂存草稿，撤回本篇授权。旧副本仍可能存在。口令遗失无法找回。</p>
+        <div class="form-row">
+          <label>保存口令<input type="password" id="seal-key" required minlength="12" autocomplete="new-password" placeholder="至少 12 位"></label>
+          <label>再次输入<input type="password" id="repeat-key" required autocomplete="new-password"></label>
+        </div>
+      </fieldset>
       <fieldset id="access">
         <legend>谁能读这篇日记</legend>
         <div id="readers"></div>

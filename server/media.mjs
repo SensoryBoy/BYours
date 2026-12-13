@@ -1,6 +1,7 @@
 import { uploadDrive, readDrive, deleteDrive, driveHealth } from './drive.mjs';
 
 const fileLimit = 25 * 1024 * 1024;
+const sealedType = 'application/octet-stream';
 const thumbnailLimit = 512 * 1024;
 const mediaPath = /^\/api\/media\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(\/thumb)?$/;
 const formats = new Map([
@@ -22,7 +23,9 @@ export async function validateMedia(env, user, url, expectedType, storage) {
   if (!id || !user) return false;
   const item = await env.DB.prepare('SELECT mime, storage FROM media WHERE id = ? AND owner_id = ? AND deleting = 0')
     .bind(id, user.id).first();
-  return Boolean(item && (!expectedType || item.mime.startsWith(expectedType + '/')) && (!storage || item.storage === storage));
+  if (!item || (storage && item.storage !== storage)) return false;
+  if (expectedType === 'sealed') return item.mime === sealedType;
+  return item.mime !== sealedType && (!expectedType || item.mime.startsWith(expectedType + '/'));
 }
 
 async function originalStatus(env, drive, item) {
@@ -88,11 +91,16 @@ async function upload(request, env, user) {
   }
   const file = form.get('file');
   const thumbnail = form.get('thumbnail');
-  const storage = form.get('storage');
+  const sealed = form.get('storage') === 'sealed';
+  const storage = sealed ? 'drive' : form.get('storage');
   if (storage !== 'private' && storage !== 'drive') return mediaError(400, '请选择文件存储方式。');
   if (storage === 'private' && !env.THUMBNAILS) return mediaError(400, '未启用私密文件存储，请直接在日记内保存照片。');
-  if (file?.size > fileLimit) return mediaError(413, '文件超过 25 MB。');
-  if (!await validFormat(file)) return mediaError(415, '请选择 JPG、PNG、GIF、WebP、MP4、MOV 或 WebM 文件。');
+  if (file?.size > fileLimit + (sealed ? 128 * 1024 : 0)) return mediaError(413, '文件超过 25 MB。');
+  if (sealed) {
+    if (file?.type !== sealedType || file.size < 44 || form.has('thumbnail')) {
+      return mediaError(415, '请上传不含缩略图的加密文件。');
+    }
+  } else if (!await validFormat(file)) return mediaError(415, '请选择 JPG、PNG、GIF、WebP、MP4、MOV 或 WebM 文件。');
   if (thumbnail && (thumbnail.size > thumbnailLimit || thumbnail.type !== 'image/jpeg' || !await validFormat(thumbnail))) {
     return mediaError(400, '预览图需要使用 512 KB 以内的 JPEG 图片。');
   }
@@ -101,7 +109,7 @@ async function upload(request, env, user) {
   if (storage === 'private') {
     await env.THUMBNAILS.put('originals/' + id, file, { httpMetadata: { contentType: file.type } });
   } else {
-    driveId = await uploadDrive(env, file, id + '.' + formats.get(file.type));
+    driveId = await uploadDrive(env, file, id + '.' + (sealed ? 'byours' : formats.get(file.type)));
   }
   try {
     const preview = thumbnail && !env.THUMBNAILS ? await thumbnail.arrayBuffer() : null;
@@ -114,21 +122,21 @@ async function upload(request, env, user) {
     await Promise.allSettled(cleanup);
     throw error;
   }
-  return Response.json({ url: '/api/media/' + id, type: file.type.split('/')[0] }, { status: 201 });
+  return Response.json({ url: '/api/media/' + id, type: sealed ? 'sealed' : file.type.split('/')[0] }, { status: 201 });
 }
 
 async function download(request, env, user, id, thumbnail) {
   const url = '/api/media/' + id;
   const item = await env.DB.prepare(`SELECT storage, drive_id, mime, has_thumbnail,
     CASE WHEN ? THEN thumbnail END AS preview FROM media
-    WHERE id = ? AND deleting = 0 AND (owner_id = ? OR EXISTS (
+    WHERE id = ? AND deleting = 0 AND (owner_id = ? OR mime <> ? AND EXISTS (
       SELECT 1 FROM entries e WHERE e.author_id = media.owner_id AND (
         (e.scope = 'shared' AND ((media.storage = 'drive' AND e.photo = ?) OR e.sticker = ?))
         OR (e.scope = 'private' AND (e.photo = ? OR e.sticker = ?)
           AND EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))
       )
-    ))`).bind(thumbnail ? 1 : 0, id, user.id, url, url, url, url, user.id).first();
-  if (!item) return mediaError(404, '找不到该文件。');
+    ))`).bind(thumbnail ? 1 : 0, id, user.id, sealedType, url, url, url, url, user.id).first();
+  if (!item || (thumbnail && item.mime === sealedType)) return mediaError(404, '找不到该文件。');
 
   const headers = new Headers({
     'Cache-Control': 'private, no-store',

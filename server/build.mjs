@@ -7,6 +7,7 @@ const frontendFiles = [
   ['/index.html', 'text/html; charset=utf-8'],
   ['/styles.css', 'text/css; charset=utf-8'],
   ['/script.js', 'text/javascript; charset=utf-8'],
+  ['/vault.js', 'text/javascript; charset=utf-8'],
   ['/export.js', 'text/javascript; charset=utf-8'],
   ['/sample-photos.png', 'image/png'],
   ['/diary.webmanifest', 'application/manifest+json'],

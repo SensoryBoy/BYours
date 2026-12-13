@@ -187,11 +187,33 @@ async function mediaField(env, user, value, type, storage) {
   return value;
 }
 
+const sealedPrefix = 'BYOURS:1:';
+
+async function sealedPhoto(env, user, input) {
+  if (input.body === sealedPrefix + 'drive') {
+    if (!await env.media?.validateMedia(env, user, input.photo, 'sealed', 'drive')) {
+      throw new ApiError(400, '请选择自己上传的加密文件。');
+    }
+    return input.photo;
+  }
+  const data = typeof input.body === 'string' && input.body.startsWith(sealedPrefix)
+    ? input.body.slice(sealedPrefix.length) : '';
+  if (input.photo != null || data.length < 60 || data.length > IMAGE_LIMIT || data.length % 4 ||
+      (data.length === 60 && data.endsWith('==')) || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+    throw new ApiError(400, '加密内容格式无效或超出容量。');
+  }
+  return null;
+}
+
 async function saveEntry(env, user, input) {
   const db = env.DB;
   const { id, scope, readerIds = [] } = input;
   if (!Array.isArray(readerIds) || readerIds.some(reader => typeof reader !== 'string' || reader === user.id)) {
     throw new ApiError(400, '请选择其他成员作为读者。');
+  }
+  const sealed = input.sealed === true;
+  if (sealed && (scope !== 'private' || readerIds.length || input.sticker != null)) {
+    throw new ApiError(400, '加密日记仅本人可见，不能附带未加密的表情。');
   }
   const readers = JSON.stringify(readerIds);
   if (readerIds.length) {
@@ -201,10 +223,12 @@ async function saveEntry(env, user, input) {
     if (members.n !== readerIds.length) throw new ApiError(400, '读者不存在或重复，请重新选择。');
   }
   const date = dateField(input.date);
-  const title = textField(input.title, '标题', 120);
-  const body = textField(input.body, '正文', 20_000);
-  const mood = textField(input.mood ?? '平静', '心情', 24);
-  const photo = await mediaField(env, user, input.photo, undefined, scope === 'private' ? 'private' : 'drive');
+  const title = sealed ? '加密日记' : textField(input.title, '标题', 120);
+  const body = sealed ? input.body : textField(input.body, '正文', 20_000);
+  if (!sealed && body.startsWith(sealedPrefix)) throw new ApiError(400, '正文不能以加密标记开头。');
+  const mood = sealed ? '已锁定' : textField(input.mood ?? '平静', '心情', 24);
+  const photo = sealed ? await sealedPhoto(env, user, input)
+    : await mediaField(env, user, input.photo, undefined, scope === 'private' ? 'private' : 'drive');
   const sticker = await mediaField(env, user, input.sticker, 'image');
   if ((photo?.length ?? 0) + (sticker?.length ?? 0) > IMAGE_LIMIT) {
     throw new ApiError(413, '封面与表情包的总大小超出上限。');
@@ -220,7 +244,7 @@ async function saveEntry(env, user, input) {
     previous = await db.prepare('SELECT photo FROM entries WHERE id = ? AND author_id = ?').bind(id, user.id).first();
     if (!previous) throw new ApiError(404, '找不到可编辑的日记。');
     statements.push(db.prepare(`UPDATE entries SET date = ?, title = ?, body = ?, mood = ?, scope = ?, photo = ?, sticker = ?
-      WHERE id = ? AND author_id = ?`).bind(...values, id, user.id));
+      WHERE id = ? AND author_id = ? AND (? OR body NOT GLOB 'BYOURS:1:*')`).bind(...values, id, user.id, Number(sealed)));
     statements.push(db.prepare('DELETE FROM entry_readers WHERE entry_id = ?').bind(id));
   } else {
     statements.push(db.prepare(`INSERT INTO entries (id, author_id, date, title, body, mood, scope, photo, sticker)
@@ -228,7 +252,8 @@ async function saveEntry(env, user, input) {
   }
   if (readerIds.length) {
     statements.push(db.prepare(`INSERT INTO entry_readers (entry_id, reader_id)
-      SELECT entries.id, value FROM entries, json_each(?) WHERE entries.id = ? AND author_id = ?`)
+      SELECT entries.id, value FROM entries, json_each(?) WHERE entries.id = ? AND author_id = ?
+        AND scope = 'private' AND body NOT GLOB 'BYOURS:1:*'`)
       .bind(readers, entryId, user.id));
   }
   const [result] = await db.batch(statements);

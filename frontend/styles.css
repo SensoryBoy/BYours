@@ -460,6 +460,12 @@ dialog h2 { margin: 0 0 14px; font-family: var(--display); }
 #readers label:has(:checked) { background: #fbe9ee; color: var(--accent); border-color: currentColor; }
 #readers input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 #audience { margin: 6px 0 0; }
+#vault-toggle { display: flex; align-items: center; gap: 8px; }
+#vault-toggle input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+#keys { padding: 10px 14px; background: var(--accent-soft); border-radius: 10px; }
+#secret-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; }
+#secret-title { overflow-wrap: anywhere; }
+#secret-photo, #secret-video { max-width: 100%; max-height: 45vh; }
 #draft-status { flex: 1 1 175px; }
 #draft-bar button, #safety, #check-files {
   color: var(--accent);

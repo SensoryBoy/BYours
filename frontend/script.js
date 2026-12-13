@@ -92,6 +92,7 @@ function photoArt(node, entry, large = false) {
 }
 
 function moodFace(entry) {
+  if (isLocked(entry)) return element('span', 'face', '🔒');
   if (entry.sticker) {
     const image = element('img');
     image.src = entry.sticker;
@@ -238,8 +239,8 @@ function addEntry(point) {
   });
   const cover = element('button', 'cover');
   const art = element('span', 'photo-art');
-  art.hidden = !entry.photo && !entry.crop;
-  photoArt(art, entry);
+  art.hidden = isLocked(entry) || (!entry.photo && !entry.crop);
+  if (!art.hidden) photoArt(art, entry);
   cover.append(art, element('span', 'caption', entry.title));
   cover.addEventListener('click', () => openEntry(entry.id, true));
   const wrap = element('div', 'cover-wrap');
@@ -288,6 +289,58 @@ function openEntry(id, reveal = false) {
   }
 }
 
+function isLocked(entry) {
+  return entry?.mood === '已锁定' && entry.body.startsWith('BYOURS:1:');
+}
+
+let unlocked;
+const unlockDialog = byId('unlock-dialog');
+byId('unlock').addEventListener('click', () => {
+  byId('unlock-form').querySelector('.form-error').textContent = '';
+  unlockDialog.showModal();
+});
+byId('unlock-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  formAction(form, async () => {
+    const secret = await unsealJournal(entryById(selectedId), byId('unlock-key').value);
+    if (!unlockDialog.open) return releaseJournal(secret);
+    unlocked = secret;
+    form.reset();
+    form.hidden = true;
+    byId('unlocked').hidden = false;
+    byId('secret-title').textContent = secret.title;
+    byId('secret-meta').textContent = secret.date + ' · ' + secret.mood;
+    if (secret.sticker) byId('secret-meta').append(moodFace(secret));
+    byId('secret-text').textContent = secret.body;
+    if (secret.photo) {
+      const media = byId(secret.photoMime.startsWith('video/') ? 'secret-video' : 'secret-photo');
+      media.src = secret.photo;
+      media.hidden = false;
+    }
+    byId('edit-secret').focus();
+  });
+});
+byId('edit-secret').addEventListener('click', () => {
+  const entry = unlocked;
+  unlocked = null;
+  unlockDialog.close();
+  editEntry(entry);
+});
+unlockDialog.addEventListener('close', () => {
+  releaseJournal(unlocked);
+  unlocked = null;
+  byId('unlock-form').reset();
+  byId('unlock-form').hidden = false;
+  byId('unlocked').hidden = true;
+  for (const id of ['secret-title', 'secret-meta', 'secret-text']) byId(id).textContent = '';
+  for (const id of ['secret-video', 'secret-photo']) {
+    byId(id).hidden = true;
+    byId(id).removeAttribute('src');
+  }
+  byId('secret-video').load();
+});
+
 function showReader() {
   const entry = entryById(selectedId);
   const member = layout.lanes.find(lane => lane.id === entry?.authorId);
@@ -296,7 +349,10 @@ function showReader() {
     : entry?.readerIds?.length ? '分享给 ' + state.members.filter(m => entry.readerIds.includes(m.id)).map(m => m.name).join('、') : '仅自己可见';
   byId('detail-meta').textContent = entry ? [member.name, entry.date, visibility].join(' · ') : '';
   byId('detail-mood').textContent = entry ? (moods.get(entry.mood) || '😌') + ' ' + entry.mood : '';
-  byId('edit').hidden = !state.user || entry?.authorId !== state.user.id;
+  const locked = isLocked(entry);
+  byId('unlock').hidden = !locked;
+  byId('edit').hidden = locked || !state.user || entry?.authorId !== state.user.id;
+  if (locked) byId('detail-mood').textContent = entry.photo ? '🔒 Google Drive · 密文' : '🔒 日记库 · 密文';
   const photo = byId('detail-photo');
   const video = byId('detail-video');
   const movie = entry?.photoMime?.startsWith('video/');
@@ -307,13 +363,13 @@ function showReader() {
     video.removeAttribute('src');
     video.load();
   }
-  photo.hidden = movie || (!entry?.photo && !entry?.crop);
+  photo.hidden = locked || movie || (!entry?.photo && !entry?.crop);
   photo.style.backgroundImage = '';
-  if (entry && !movie) {
+  if (entry && !movie && !locked) {
     photoArt(photo, entry, true);
     photo.setAttribute('aria-label', entry.title + '的封面');
   }
-  byId('detail-body').replaceChildren(...(entry?.body ? entry.body.split(/\r?\n/) : []).map(text => element('p', '', text)));
+  byId('detail-body').replaceChildren(...(!locked && entry?.body ? entry.body.split(/\r?\n/) : []).map(text => element('p', '', text)));
   const controls = byId('meeting-controls');
   controls.replaceChildren();
   controls.hidden = true;
@@ -596,17 +652,25 @@ function accountDialog(mode) {
   if (!byId('account-dialog').open) byId('account-dialog').showModal();
 }
 
+for (const id of ['entry-dialog', 'unlock-dialog']) {
+  byId(id).addEventListener('cancel', event => {
+    if (event.currentTarget.querySelector('form').inert) event.preventDefault();
+  });
+}
+
 async function formAction(form, action) {
   const errorNode = form.querySelector('.form-error');
   const submit = form.querySelector('[type=submit]');
   errorNode.textContent = '';
   submit.disabled = true;
+  form.inert = true;
   try {
     await action();
   } catch (error) {
     errorNode.textContent = error.message;
   } finally {
     submit.disabled = false;
+    form.inert = false;
   }
 }
 
@@ -661,6 +725,7 @@ function editEntry(entry) {
   form.elements.title.value = entry?.title || '';
   form.elements.body.value = entry?.body || '';
   form.elements.scope.value = entry?.scope || 'private';
+  byId('seal').checked = byId('seal').disabled = Boolean(entry?.sealed);
   byId('readers').replaceChildren();
   for (const member of state.members) {
     if (member.id === state.user.id) continue;
@@ -699,7 +764,7 @@ function draftKey() {
 }
 
 function saveDraft() {
-  if (!draftStorage) return;
+  if (!draftStorage || byId('seal').checked) return;
   const fields = byId('entry-form').elements;
   const draft = {
     date: fields.date.value, title: fields.title.value, body: fields.body.value,
@@ -741,7 +806,21 @@ byId('discard-draft').addEventListener('click', () => {
 function updateAttachment() {
   const fields = byId('entry-form').elements;
   const shared = fields.scope.value === 'shared';
-  byId('access').hidden = shared;
+  const sealed = byId('seal').checked;
+  fields.scope.disabled = sealed;
+  byId('vault-toggle').hidden = shared;
+  byId('keys').hidden = byId('keys').disabled = !sealed;
+  byId('access').hidden = shared || sealed;
+  byId('draft-bar').hidden = sealed;
+  byId('sticker-button').hidden = sealed;
+  if (sealed) {
+    byId('storage-hint').hidden = true;
+    byId('destination').textContent = state.driveConnected ? '浏览器加密后存入创建者的 Google Drive。'
+      : '云盘未连接，密文存入日记库。请使用小于 1 MB 的图片。';
+    byId('attachment-label').textContent = state.driveConnected ? '加密附件（最多 25 MB）' : '加密照片';
+    fields.photo.accept = state.driveConnected ? 'image/*,video/mp4,video/webm,video/quicktime' : 'image/*';
+    return;
+  }
   const enabled = shared ? state.driveConnected : state.r2Enabled;
   fields.photo.accept = enabled ? 'image/*,video/mp4,video/webm,video/quicktime' : 'image/*';
   byId('attachment-label').textContent = enabled ? '照片或视频（最多 25 MB）' : '日记封面';
@@ -750,6 +829,27 @@ function updateAttachment() {
     : shared ? '共享附件原件保存在创建者的 Google Drive。' : '私密附件保存在受限的 R2 存储桶。';
 }
 
+byId('seal').addEventListener('change', () => {
+  if (byId('seal').checked) {
+    if (!byId('restore-draft').hidden && !confirm('启用加密会清除尚未恢复的明文草稿。确定继续吗？')) {
+      byId('seal').checked = false;
+      return;
+    }
+    draftStorage?.removeItem(draftKey());
+    byId('restore-draft').hidden = byId('discard-draft').hidden = true;
+  }
+  else {
+    byId('seal-key').value = byId('repeat-key').value = '';
+    saveDraft();
+  }
+  updateAttachment();
+});
+byId('entry-dialog').addEventListener('close', () => {
+  if (!byId('seal').checked) return;
+  releaseJournal(editing);
+  editing = editorSticker = null;
+  byId('entry-form').reset();
+});
 byId('entry-form').elements.scope.addEventListener('change', updateAttachment);
 byId('drive-connect').addEventListener('click', async () => {
   try { location.assign((await api('drive/connect', 'POST')).url); }
@@ -917,6 +1017,7 @@ async function openEditor(id) {
     const entry = id && latest.entries.find(item => item.id === id && item.authorId === latest.user.id);
     if (id && !entry) return inform('这篇日记已无法编辑，请刷新页面。');
     state = latest;
+    if (isLocked(entry)) return redraw();
     editEntry(entry);
   } catch (error) { inform(error.message); }
 }
@@ -953,6 +1054,22 @@ byId('entry-form').addEventListener('submit', event => {
   const form = event.currentTarget;
   formAction(form, async () => {
     const fields = Object.fromEntries(new FormData(form));
+    if (byId('seal').checked) {
+      const key = byId('seal-key').value;
+      if (key !== byId('repeat-key').value) throw new Error('两次口令不一致。');
+      if (editing && !editing.sealed && !confirm('加密后将替换原日记并撤回原有分享。请保管好口令，继续吗？')) return;
+      const sealed = await sealJournal({ ...fields, id: editing?.id, photo: editing?.photo,
+        mood: editorMood, sticker: editorSticker }, fields.photo, key, state.driveConnected);
+      const result = await api('entries', 'POST', sealed);
+      draftStorage?.removeItem(draftKey());
+      scope = 'private';
+      year = sealed.date.slice(0, 4);
+      selectedId = result.id;
+      byId('entry-dialog').close();
+      await refresh();
+      inform('已加密保存，请妥善保管本篇口令。');
+      return;
+    }
     let photo = editing?.photo || null;
     if (fields.photo.size) photo = await attachment(fields.photo, fields.scope);
     else if (photo?.startsWith('/api/media/') && editing.scope !== fields.scope) {
