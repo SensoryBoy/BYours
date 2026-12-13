@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="manifest" href="diary.webmanifest">
   <link rel="icon" href="diary.svg">
+  <script src="export.js" defer></script>
   <script src="script.js" defer></script>
 </head>
 <body>
@@ -40,7 +41,8 @@
         <select id="background-fit" aria-label="背景适配" hidden><option value="contain">完整显示</option><option value="cover">铺满画布</option></select>
         <label id="opacity-control" hidden>图片不透明度 <input id="opacity" type="range" min="0" max="100" value="24"><output id="opacity-value">24%</output></label>
         <span id="demo-label" class="hint">示例日记</span>
-        <span class="version-badge">v0.2.0</span>
+        <button id="safety" type="button" hidden>日记守护</button>
+        <span class="version-badge">v0.2.1</span>
       </div>
       <p class="hint" id="drag-hint">拖动心情节点，靠近另一人同一天的节点，就能扣上一枚纽扣。</p>
       <div class="story-scroll" tabindex="0" aria-label="故事时间线">
@@ -72,9 +74,32 @@
       <div class="dialog-actions"><button type="button" data-close>取消</button><button id="account-mode" type="button">使用邀请码</button><button class="primary" type="submit" id="account-submit">登录</button></div>
     </form>
   </dialog>
+  <dialog id="safety-dialog" aria-labelledby="safety-title">
+    <h2 id="safety-title">日记守护</h2>
+    <section>
+      <h3>我的日记副本</h3>
+      <p id="export-count"></p>
+      <p class="hint">仅导出自己写的日记与可读取的附件。JSON 文件未加密，请妥善保存。</p>
+      <button type="button" class="primary" id="export-mine">导出我的日记</button>
+    </section>
+    <section>
+      <h3>附件检查</h3>
+      <p id="drive-status"></p>
+      <p class="hint">检查自己日记里的封面、视频和表情。云端仅检查原件状态。</p>
+      <button type="button" id="check-files">开始检查</button>
+      <ul id="file-issues"></ul>
+    </section>
+    <p id="safety-result" role="status"></p>
+    <div class="dialog-actions"><button type="button" data-close>关闭</button></div>
+  </dialog>
   <dialog id="entry-dialog">
     <form id="entry-form">
       <h2 id="entry-heading">写日记</h2>
+      <div id="draft-bar">
+        <span id="draft-status" role="status"></span>
+        <button type="button" id="restore-draft" hidden>恢复草稿</button>
+        <button type="button" id="discard-draft" hidden>丢弃草稿</button>
+      </div>
       <div class="form-row">
         <label>日期<input name="date" required type="date"></label>
         <label>日记本<select name="scope"><option value="private">我的日记 · 只有我能看</option><option value="shared">共享故事 · 成员可见</option></select></label>

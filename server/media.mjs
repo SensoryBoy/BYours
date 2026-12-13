@@ -1,4 +1,4 @@
-import { uploadDrive, readDrive, deleteDrive } from './drive.mjs';
+import { uploadDrive, readDrive, deleteDrive, driveHealth } from './drive.mjs';
 
 const fileLimit = 25 * 1024 * 1024;
 const thumbnailLimit = 512 * 1024;
@@ -23,6 +23,41 @@ export async function validateMedia(env, user, url, expectedType, storage) {
   const item = await env.DB.prepare('SELECT mime, storage FROM media WHERE id = ? AND owner_id = ? AND deleting = 0')
     .bind(id, user.id).first();
   return Boolean(item && (!expectedType || item.mime.startsWith(expectedType + '/')) && (!storage || item.storage === storage));
+}
+
+async function originalStatus(env, drive, item) {
+  if (!item.id) return 'missing';
+  try {
+    if (item.storage === 'drive') {
+      return drive.status === 'ok' ? await drive.check(item.drive_id) : 'unavailable';
+    }
+    if (!env.THUMBNAILS) return 'unavailable';
+    return await env.THUMBNAILS.head('originals/' + item.id) ? 'ok' : 'missing';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export async function mediaHealth(env, user, offset) {
+  const limit = 20;
+  const { results } = await env.DB.prepare(`WITH attachments AS (
+    SELECT id AS entryId, photo AS url, 0 AS slot FROM entries WHERE author_id = ?1 AND photo GLOB '/api/media/*'
+    UNION ALL
+    SELECT id, sticker, 1 FROM entries WHERE author_id = ?1 AND sticker GLOB '/api/media/*'
+  )
+  SELECT a.entryId, m.id, m.storage, m.drive_id FROM attachments a
+  LEFT JOIN media m ON m.id = substr(a.url, 12) AND m.owner_id = ?1 AND m.deleting = 0
+  ORDER BY a.entryId, a.slot LIMIT ?2 OFFSET ?3`).bind(user.id, limit + 1, offset).all();
+  const drive = await driveHealth(env);
+  const more = results.length > limit;
+  if (more) results.pop();
+  const files = [];
+  for (let i = 0; i < results.length; i += 4) {
+    files.push(...await Promise.all(results.slice(i, i + 4).map(async item => ({
+      entryId: item.entryId, status: await originalStatus(env, drive, item)
+    }))));
+  }
+  return { drive: drive.status, files, more, nextOffset: more ? offset + limit : undefined };
 }
 
 async function validFormat(file) {

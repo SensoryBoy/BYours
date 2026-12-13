@@ -68,6 +68,29 @@ async function authorization(env) {
   return cachedAccess.header;
 }
 
+export async function driveHealth(env) {
+  if (!await driveConnected(env)) return { status: 'disconnected' };
+  try {
+    const headers = { Authorization: await authorization(env) };
+    const response = await fetch('https://www.googleapis.com/drive/v3/about?fields=kind', { headers });
+    await response.body?.cancel();
+    if (!response.ok) return { status: 'offline' };
+    return {
+      status: 'ok',
+      async check(id) {
+        const file = await fetch(filesUrl + encodeURIComponent(id) + '?fields=trashed', { headers });
+        if (!file.ok) {
+          await file.body?.cancel();
+          return 'unavailable';
+        }
+        return (await file.json()).trashed ? 'missing' : 'ok';
+      }
+    };
+  } catch {
+    return { status: 'offline' };
+  }
+}
+
 async function finishConnection(request, env, url) {
   const cookie = request.headers.get('Cookie')?.match(/(?:^|;\s*)diary_drive_state=([^;]+)/)?.[1];
   const code = url.searchParams.get('code');

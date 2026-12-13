@@ -250,6 +250,13 @@ async function handle(request, env) {
     return json({ user: null, needsSetup: env.ALLOW_SETUP === '1' && !owner, setupProtected: Boolean(env.SETUP_CODE) });
   }
   if (!user) throw new ApiError(401, '请先登录。');
+
+  if (method === 'GET' && path === '/api/health') {
+    const offset = Number(new URL(request.url).searchParams.get('offset'));
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new ApiError(400, '分页位置无效。');
+    if (!env.media) return json({ drive: 'local', files: [], more: false });
+    return json(await env.media.mediaHealth(env, user, offset));
+  }
   if (env.drive && path.startsWith('/api/drive/')) return env.drive.handleDrive(request, env, user);
   if (env.media && (path === '/api/media' || path.startsWith('/api/media/'))) {
     if (method !== 'GET' && from !== origin) throw new ApiError(403, '请从日记本上传。');

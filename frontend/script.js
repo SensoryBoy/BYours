@@ -142,6 +142,7 @@ function redraw() {
   const signedIn = Boolean(state.user);
   for (const id of ['background-button', 'background-fit', 'opacity-control']) byId(id).hidden = !signedIn;
   byId('demo-label').hidden = signedIn;
+  byId('safety').hidden = !signedIn;
   byId('invite-button').hidden = !state.user?.owner;
   byId('drive-connect').hidden = !state.user?.owner || !state.mediaEnabled;
   byId('drive-connect').textContent = state.driveConnected ? '重新连接 Google Drive' : '连接 Google Drive';
@@ -606,6 +607,7 @@ function displayEditor() {
       editorMood = mood;
       editorSticker = null;
       displayEditor();
+      saveDraft();
     });
     return button;
   }));
@@ -620,6 +622,7 @@ function displayEditor() {
     button.addEventListener('click', () => {
       editorSticker = sticker.url;
       displayEditor();
+      saveDraft();
     });
     return button;
   }));
@@ -640,9 +643,63 @@ function editEntry(entry) {
   editorSticker = entry?.sticker || null;
   byId('delete-entry').hidden = !entry;
   byId('entry-heading').textContent = entry ? '编辑日记' : '写日记';
+  const pending = draftStorage?.getItem(draftKey());
+  byId('restore-draft').hidden = !pending;
+  byId('discard-draft').hidden = !pending;
+  byId('draft-status').textContent = pending ? '有未保存的草稿，继续输入将替换它。' : '草稿仅保留在当前标签页，附件需重新选择。';
+  if (!draftStorage) byId('draft-status').textContent = '浏览器已禁用暂存，请在关闭前保存日记。';
   displayEditor();
   byId('entry-dialog').showModal();
 }
+
+let draftStorage;
+try {
+  draftStorage = window.sessionStorage;
+} catch {
+  draftStorage = null;
+}
+
+function draftKey() {
+  return 'byours:draft:' + state.user.id + ':' + (editing?.id || 'new');
+}
+
+function saveDraft() {
+  if (!draftStorage) return;
+  const fields = byId('entry-form').elements;
+  const draft = {
+    date: fields.date.value, title: fields.title.value, body: fields.body.value,
+    scope: fields.scope.value, mood: editorMood,
+    stickerId: state.stickers.find(item => item.url === editorSticker)?.id
+  };
+  try {
+    draftStorage.setItem(draftKey(), JSON.stringify(draft));
+    byId('restore-draft').hidden = true;
+    byId('discard-draft').hidden = false;
+    byId('draft-status').textContent = '已暂存到本标签页 · 不含新附件';
+  } catch {
+    byId('draft-status').textContent = '无法暂存草稿，请在关闭前保存日记。';
+  }
+}
+
+byId('entry-form').addEventListener('input', event => {
+  if (event.target.type !== 'file') saveDraft();
+});
+byId('restore-draft').addEventListener('click', () => {
+  const draft = JSON.parse(draftStorage.getItem(draftKey()));
+  const fields = byId('entry-form').elements;
+  for (const key of ['date', 'title', 'body', 'scope']) fields[key].value = draft[key];
+  editorMood = draft.mood;
+  editorSticker = state.stickers.find(item => item.id === draft.stickerId)?.url || null;
+  displayEditor();
+  updateAttachment();
+  byId('restore-draft').hidden = true;
+  byId('draft-status').textContent = '已恢复草稿，请核对可见范围并重新选择新附件。';
+});
+byId('discard-draft').addEventListener('click', () => {
+  if (!confirm('丢弃这份草稿并还原编辑框？已发布的日记不会改变。')) return;
+  draftStorage.removeItem(draftKey());
+  editEntry(editing);
+});
 
 function updateAttachment() {
   const fields = byId('entry-form').elements;
@@ -720,6 +777,80 @@ async function saveAppearance(values) {
   }
 }
 
+const safety = byId('safety-dialog');
+const resultText = byId('safety-result');
+byId('safety').addEventListener('click', () => {
+  const count = state.entries.filter(entry => entry.authorId === state.user.id).length;
+  byId('export-count').textContent = '共 ' + count + ' 篇，包含共享和私密日记。';
+  byId('drive-status').textContent = !state.mediaEnabled ? '本地预览 · 仅检查内嵌图片'
+    : state.driveConnected ? 'Google Drive 已绑定，点击检查验证授权。' : 'Google Drive 未绑定';
+  resultText.textContent = '';
+  byId('file-issues').replaceChildren();
+  safety.showModal();
+});
+
+async function checkFiles(entries) {
+  const labels = { local: '本地预览 · 仅检查内嵌图片', ok: 'Google Drive 授权正常',
+    offline: 'Google Drive 暂时无法验证', disconnected: 'Google Drive 未连接或需重新授权' };
+  const issues = byId('file-issues');
+  issues.replaceChildren();
+  let total = 0;
+  function report(entry, status) {
+    total++;
+    if (status === 'ok') return;
+    const label = status === 'missing' ? '附件缺失' : status === 'broken' ? '图片无法打开' : '暂时无法确认';
+    issues.append(element('li', '', entry.date + ' · ' + entry.title + ' · ' + label));
+  }
+  const own = new Map(entries.map(entry => [entry.id, entry]));
+  let offset = 0;
+  do {
+    const page = await api('health?offset=' + offset);
+    byId('drive-status').textContent = labels[page.drive];
+    for (const file of page.files) {
+      if (own.has(file.entryId)) report(own.get(file.entryId), file.status);
+    }
+    resultText.textContent = '已检查 ' + total + ' 个云端附件…';
+    offset = page.nextOffset;
+  } while (offset !== undefined);
+  for (const entry of entries) {
+    for (const value of [entry.photo, entry.sticker]) {
+      if (!value?.startsWith('data:image/')) continue;
+      const image = new Image();
+      image.src = value;
+      report(entry, await image.decode().then(() => 'ok', () => 'broken'));
+    }
+  }
+  resultText.textContent = '已检查 ' + total + ' 个附件，' + issues.childElementCount + ' 个需关注。';
+}
+
+safety.addEventListener('cancel', event => {
+  if (byId('check-files').disabled) event.preventDefault();
+});
+async function runSafetyAction(event) {
+  const exporting = event.currentTarget.id === 'export-mine';
+  const buttons = safety.querySelectorAll('button');
+  for (const button of buttons) button.disabled = true;
+  resultText.textContent = '正在读取日记…';
+  try {
+    const latest = await api('state');
+    if (latest.user?.id !== state.user.id) throw new Error('账号已变更，请刷新页面。');
+    const entries = latest.entries.filter(entry => entry.authorId === state.user.id);
+    if (!exporting) await checkFiles(entries);
+    else if (!entries.length) resultText.textContent = '还没有可导出的日记。';
+    else {
+      const omitted = await exportJournal(entries, message => resultText.textContent = message);
+      resultText.textContent = '已生成 ' + entries.length + ' 篇日记的副本。' +
+        (omitted ? omitted + ' 个附件未能导出，已在文件中标记。' : '');
+    }
+  } catch (error) {
+    resultText.textContent = '操作未完成。' + error.message;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
+}
+byId('check-files').addEventListener('click', runSafetyAction);
+byId('export-mine').addEventListener('click', runSafetyAction);
+
 byId('shared').addEventListener('click', () => { scope = 'shared'; redraw(); });
 byId('private').addEventListener('click', () => {
   if (!state.user) return accountDialog('login');
@@ -733,6 +864,12 @@ byId('account-button').addEventListener('click', async () => {
   if (!state.user) return accountDialog('login');
   try {
     await api('logout', 'POST');
+    for (const key of Object.keys(draftStorage || {})) {
+      if (key.startsWith('byours:draft:' + state.user.id + ':')) draftStorage.removeItem(key);
+    }
+    byId('entry-form').reset();
+    editing = null;
+    byId('file-issues').replaceChildren();
     scope = 'shared';
     selectedId = 'rain';
     await refresh();
@@ -763,6 +900,7 @@ byId('entry-form').addEventListener('submit', event => {
     }
     const entry = { ...fields, id: editing?.id, photo, mood: editorMood, sticker: editorSticker };
     const result = await api('entries', 'POST', entry);
+    draftStorage?.removeItem(draftKey());
     scope = entry.scope;
     year = entry.date.slice(0, 4);
     selectedId = result.id;
@@ -772,9 +910,10 @@ byId('entry-form').addEventListener('submit', event => {
   });
 });
 byId('delete-entry').addEventListener('click', async () => {
-  if (!confirm('删除这篇日记？')) return;
+  if (!confirm('确定删除 ' + editing.date + ' 的《' + editing.title + '》？\n关联的纽扣和未被其他记录使用的附件也会移除，删除后无法在页面撤销。')) return;
   try {
     await api('entries/' + editing.id, 'DELETE');
+    draftStorage?.removeItem(draftKey());
     byId('entry-dialog').close();
     await refresh();
   } catch (error) { byId('entry-form').querySelector('.form-error').textContent = error.message; }
@@ -811,6 +950,7 @@ byId('sticker-file').addEventListener('change', async event => {
     state.stickers = (await api('state')).stickers;
     editorSticker = url;
     displayEditor();
+    saveDraft();
   } catch (error) { byId('entry-form').querySelector('.form-error').textContent = error.message; }
   event.target.value = '';
 });

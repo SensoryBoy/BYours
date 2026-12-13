@@ -4,6 +4,7 @@ client_secret*.json
 /.site-source/
 /.wrangler/
 /.data/
+/backups/
 /.cf-assets/
 /dist/
 /archive/
