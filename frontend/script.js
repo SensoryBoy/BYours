@@ -145,10 +145,13 @@ function redraw() {
   const signedIn = Boolean(state.user);
   for (const id of ['background-button', 'background-fit', 'opacity-control']) byId(id).hidden = !signedIn;
   byId('demo-label').hidden = signedIn;
+  byId('preferences').hidden = !signedIn;
+  byId('signin-hint').hidden = signedIn;
   byId('safety').hidden = !signedIn;
   byId('invite-button').hidden = !state.user?.owner;
   byId('drive-connect').hidden = !state.user?.owner || !state.mediaEnabled;
   byId('drive-connect').textContent = state.driveConnected ? '重新连接 Google Drive' : '连接 Google Drive';
+  byId('account-button').classList.toggle('guest', !signedIn);
   byId('account-button').textContent = signedIn ? '退出 · ' + state.user.name : (state.needsSetup ? '创建日记本' : '登录');
   byId('received').hidden = !signedIn;
   for (const id of ['shared', 'private', 'received']) {
@@ -169,6 +172,8 @@ function redraw() {
     return option;
   }));
   const visible = entries.filter(entry => entry.date.startsWith(year + '-'));
+  byId('story-count').textContent = visible.length + ' 篇';
+  byId('folio-year').textContent = year;
   if (!visible.some(entry => entry.id === selectedId)) selectedId = visible[0]?.id;
   const members = !state.user ? demoMembers : scope === 'private' ? [state.user]
     : scope === 'received' ? state.members.filter(person => visible.some(entry => entry.authorId === person.id)) : state.members;
@@ -349,6 +354,8 @@ function showReader() {
     : entry?.readerIds?.length ? '分享给 ' + state.members.filter(m => entry.readerIds.includes(m.id)).map(m => m.name).join('、') : '仅自己可见';
   byId('detail-meta').textContent = entry ? [member.name, entry.date, visibility].join(' · ') : '';
   byId('detail-mood').textContent = entry ? (moods.get(entry.mood) || '😌') + ' ' + entry.mood : '';
+  const page = layout.points.findIndex(point => point.entry.id === selectedId);
+  byId('page-number').textContent = page < 0 ? '日记详情' : '日记手札  /  ' + String(page + 1).padStart(2, '0');
   const locked = isLocked(entry);
   byId('unlock').hidden = !locked;
   byId('edit').hidden = locked || !state.user || entry?.authorId !== state.user.id;
@@ -424,14 +431,21 @@ function arrange() {
     canvas.width = 0;
     stage.style.removeProperty('min-width');
     stage.style.removeProperty('height');
+    syncPaging();
     return;
   }
   ropeLeft = Math.max(...lanes.map(lane => lane.label.offsetWidth)) + 30;
   const cardWidth = renderedEntries.values().next().value?.offsetWidth || 148;
   const step = cardWidth + 28;
   const start = ropeLeft + 16;
-  const widths = columns.map(column => step + (column.length > 1 ? 224 : 0));
-  const minimum = start + widths.reduce((sum, size) => sum + size, 0) + 22;
+  const widths = columns.map(column => step + (column.some(point => linkFor(point.entry.id)) ? 224 : 0));
+  const advances = columns.map((column, i) => {
+    const next = columns[i + 1];
+    if (!next || widths[i] > step || widths[i + 1] > step) return widths[i];
+    const sameLane = column.some(a => next.some(b => a.lane === b.lane));
+    return sameLane ? step : step / 2;
+  });
+  const minimum = start + advances.reduce((sum, size) => sum + size, 0) + 22;
   const width = Math.max(scroller.clientWidth, minimum, ropeLeft + 120);
   layout.right = width - 16;
   const gap = Math.min(60, (width - minimum) / Math.max(1, columns.length - 1));
@@ -440,7 +454,7 @@ function arrange() {
     lane.y = y;
     const heights = points.filter(point => point.lane === lane)
       .map(point => renderedEntries.get(point.entry.id).offsetHeight);
-    y += Math.max(70, ...heights) + 88;
+    y += Math.max(70, ...heights) + 67;
   }
   let cursor = start;
   for (const [i, column] of columns.entries()) {
@@ -448,11 +462,12 @@ function arrange() {
       point.x = cursor + widths[i] / 2;
       point.y = baseY(point.lane, point.x);
     }
-    cursor += widths[i] + gap;
+    cursor += advances[i] + gap;
   }
-  layout.height = Math.max(215, y - 100);
+  layout.height = Math.max(215, y - 67);
   stage.style.minWidth = Math.ceil(width) + 'px';
   stage.style.height = layout.height + 'px';
+  syncPaging();
   draw();
 }
 
@@ -547,7 +562,7 @@ function drawRope(lane, right, bends, scroll, width) {
   const start = ropeLeft + Math.max(0, Math.floor((scroll - ropeLeft - 10) / 6)) * 6;
   const end = Math.min(right, scroll + width + 10);
   const ropeY = x => baseY(lane, x) + smoothOffset(lane, x, bends);
-  const colors = [['#986448', '#d5a773', '#f1cf9b'], ['#79794e', '#afaa74', '#e2d5a5'], ['#86684d', '#c4a178', '#ecd4ae']];
+  const colors = [['#b47d73', '#dfaa97', '#ffe6c9'], ['#818a70', '#b8bc90', '#f5ebc9'], ['#987d66', '#dab48a', '#ffebcb']];
   const [edge, middle, highlight] = colors[lane.index % colors.length];
   ctx.beginPath();
   ctx.moveTo(start, ropeY(start));
@@ -555,10 +570,10 @@ function drawRope(lane, right, bends, scroll, width) {
   ctx.lineTo(end, ropeY(end));
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 6;
   ctx.strokeStyle = edge;
   ctx.stroke();
-  ctx.lineWidth = 5;
+  ctx.lineWidth = 4;
   ctx.strokeStyle = middle;
   ctx.stroke();
   ctx.beginPath();
@@ -566,7 +581,7 @@ function drawRope(lane, right, bends, scroll, width) {
     ctx.moveTo(x - 2, ropeY(x - 2) - 2);
     ctx.lineTo(x + 2, ropeY(x + 2) + 2);
   }
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.4;
   ctx.strokeStyle = highlight;
   ctx.stroke();
   for (const x of [ropeLeft, right]) {
@@ -1140,7 +1155,18 @@ for (const button of document.querySelectorAll('[data-close]')) {
 stage.addEventListener('pointermove', moveDrag);
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
-scroller.addEventListener('scroll', draw, { passive: true });
+byId('settings').addEventListener('click', () => byId('settings-dialog').showModal());
+function syncPaging() {
+  byId('scroll-back').disabled = scroller.scrollLeft < 1;
+  byId('scroll-next').disabled = scroller.scrollLeft + scroller.clientWidth >= scroller.scrollWidth - 1;
+}
+for (const [id, direction] of [['scroll-back', -1], ['scroll-next', 1]]) {
+  byId(id).addEventListener('click', () => scroller.scrollBy({
+    left: direction * scroller.clientWidth * .76,
+    behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+  }));
+}
+scroller.addEventListener('scroll', () => { draw(); syncPaging(); }, { passive: true });
 new ResizeObserver(arrange).observe(scroller);
 window.addEventListener('resize', arrange);
 document.fonts.ready.then(arrange);

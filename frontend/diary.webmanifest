@@ -1,9 +1,9 @@
 {
-  "name": "恋爱日记手册",
-  "short_name": "恋爱日记",
+  "name": "BYours · 恋爱日记手册",
+  "short_name": "BYours",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#fff9ef",
-  "theme_color": "#795340",
+  "background_color": "#fff9f6",
+  "theme_color": "#964464",
   "icons": [{"src": "/diary.svg", "sizes": "any", "type": "image/svg+xml"}]
 }
