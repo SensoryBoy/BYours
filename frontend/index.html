@@ -10,6 +10,8 @@
   <link rel="icon" href="diary.svg">
   <script src="vault.js" defer></script>
   <script src="export.js" defer></script>
+  <script src="voice.js" defer></script>
+  <script src="conversation.js" defer></script>
   <script src="script.js" defer></script>
   <script src="atlas.js" defer></script>
   <script src="album.js" defer></script>
@@ -82,6 +84,20 @@
       <div id="detail-body"></div>
       <button type="button" class="primary" id="unlock" hidden>解锁阅读</button>
       <div id="meeting-controls" class="meeting-controls" hidden></div>
+      <section id="conversation" aria-label="心语" hidden>
+        <div class="reader-top"><h3>心语 <small id="reply-count"></small></h3><button id="reply-refresh" type="button">刷新</button></div>
+        <div id="reactions" role="group" aria-label="心情回应"></div>
+        <div id="replies"></div>
+        <form id="reply-form">
+          <textarea maxlength="500" rows="2" aria-label="写留言" placeholder="想对这一天说点什么？"></textarea>
+          <div class="reply-actions">
+            <div class="voice-controls"></div>
+            <button class="primary" type="submit" disabled>发送</button>
+          </div>
+          <small>留言和回应随日记一起分享，后来获得权限的人也能看到。</small>
+        </form>
+        <div id="reply-status" role="status"></div>
+      </section>
     </aside>
   </main>
   <dialog id="memories" aria-labelledby="memory-title">
@@ -115,7 +131,7 @@
       <button id="safety" type="button" hidden>日记守护</button>
     </div>
     <p id="signin-hint">登录后可以更换故事线背景、导出日记和检查附件。</p>
-    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.7.0 · 拾光</span></div>
+    <div class="settings-footer">BYours · 恋爱日记手册 <span class="version-badge">v0.8.0 · 心语</span></div>
   </dialog>
   <dialog id="unlock-dialog" aria-labelledby="unlock-title">
     <form id="unlock-form">

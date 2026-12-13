@@ -310,9 +310,11 @@ async function saveTrip(db, user, input) {
   return json({ id }, 201);
 }
 
-function inlineAsset(url) {
-  const match = /^data:(image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|quicktime|webm));base64,/.exec(url);
-  if (!match) throw new ApiError(415, '请上传常用格式的图片或视频。');
+function inlineAsset(url, voice = false) {
+  const format = voice ? /^data:(audio\/(?:webm|ogg|mp4))(?:;codecs=[\w.-]+)?;base64,/
+    : /^data:(image\/(?:jpeg|png|gif|webp)|video\/(?:mp4|quicktime|webm));base64,/;
+  const match = typeof url === 'string' && format.exec(url);
+  if (!match) throw new ApiError(415, voice ? '请选择 WebM、Ogg 或 MP4 录音。' : '请上传常用格式的图片或视频。');
   const content = url.slice(match[0].length);
   const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
   if (content.length * 3 / 4 - padding > 1.25 * 1024 * 1024) throw new ApiError(413, '内嵌附件不能超过 1.25 MB。');
@@ -320,6 +322,9 @@ function inlineAsset(url) {
   const mime = match[1];
   const head = atob(content.slice(0, 16));
   const valid = {
+    'audio/webm': head.startsWith('\x1a\x45\xdf\xa3'),
+    'audio/ogg': head.startsWith('OggS'),
+    'audio/mp4': head.slice(4) === 'ftyp',
     'image/jpeg': head.startsWith('\xff\xd8\xff'),
     'image/png': head.startsWith('\x89PNG\r\n\x1a\n'),
     'image/gif': /^GIF8[79]a/.test(head),
@@ -366,6 +371,10 @@ async function readAsset(request, db, user, id) {
       OR EXISTS (SELECT 1 FROM entry_readers WHERE entry_id = e.id AND reader_id = ?))`)
     .bind(id, user.id, user.id).first();
   if (!asset) throw new ApiError(404, '找不到附件。');
+  return inlineResponse(request, asset);
+}
+
+function inlineResponse(request, asset) {
   const binary = atob(asset.content);
   const size = binary.length;
   const headers = new Headers({
@@ -386,6 +395,58 @@ async function readAsset(request, db, user, id) {
   const bytes = new Uint8Array(end - start + 1);
   for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(start + i);
   return new Response(bytes, { status: range ? 206 : 200, headers });
+}
+
+async function interact(request, db, user, entryId, action, commentId, audio) {
+  const { method } = request;
+  const input = method === 'POST' ? await readJson(request) : null;
+  const entry = await db.prepare(`SELECT id FROM entries WHERE id = ? AND body NOT GLOB 'BYOURS:1:*'
+    AND (author_id = ? OR scope = 'shared' OR EXISTS (
+      SELECT 1 FROM entry_readers WHERE entry_id = entries.id AND reader_id = ?))`)
+    .bind(entryId, user.id, user.id).first();
+  if (!entry) throw new ApiError(404, '找不到可互动的日记。');
+  if (action === 'interactions' && method === 'GET') {
+    const [comments, reactions] = await Promise.all([
+      db.prepare(`SELECT c.id, c.user_id AS userId, u.name, c.text, c.created_at AS createdAt,
+        CASE WHEN c.mime IS NOT NULL THEN '/api/entries/' || c.entry_id || '/comments/' || c.id || '/audio' END AS audioUrl
+        FROM entry_comments c JOIN users u ON u.id = c.user_id WHERE c.entry_id = ? ORDER BY c.created_at`)
+        .bind(entryId).all(),
+      db.prepare('SELECT user_id AS userId, emoji FROM entry_reactions WHERE entry_id = ?').bind(entryId).all()
+    ]);
+    return json({ comments: comments.results, reactions: reactions.results });
+  }
+  if (action === 'reaction' && method === 'POST') {
+    if (input.emoji === '') {
+      await db.prepare('DELETE FROM entry_reactions WHERE entry_id = ? AND user_id = ?').bind(entryId, user.id).run();
+    } else {
+      if (!['❤️', '🫂', '😄', '🥹', '👍'].includes(input.emoji)) throw new ApiError(400, '请选择有效的回应。');
+      await db.prepare(`INSERT INTO entry_reactions (entry_id, user_id, emoji) VALUES (?, ?, ?)
+        ON CONFLICT (entry_id, user_id) DO UPDATE SET emoji = excluded.emoji`).bind(entryId, user.id, input.emoji).run();
+    }
+    return json({ ok: true });
+  }
+  if (action === 'comments' && !commentId && method === 'POST') {
+    const voice = input.audio ? inlineAsset(input.audio, true) : null;
+    const text = voice && !input.text ? '' : textField(input.text, '留言', 500);
+    const id = crypto.randomUUID();
+    await db.prepare(`INSERT INTO entry_comments (id, entry_id, user_id, text, mime, content, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(id, entryId, user.id, text, voice?.mime ?? null, voice?.content ?? null,
+      new Date().toISOString()).run();
+    return json({ id }, 201);
+  }
+  if (audio && method === 'GET') {
+    const voice = await db.prepare('SELECT mime, content FROM entry_comments WHERE entry_id = ? AND id = ? AND mime IS NOT NULL')
+      .bind(entryId, commentId).first();
+    if (!voice) throw new ApiError(404, '找不到语音。');
+    return inlineResponse(request, voice);
+  }
+  if (commentId && !audio && method === 'DELETE') {
+    const result = await db.prepare('DELETE FROM entry_comments WHERE entry_id = ? AND id = ? AND user_id = ?')
+      .bind(entryId, commentId, user.id).run();
+    if (!result.meta.changes) throw new ApiError(404, '找不到可删除的留言。');
+    return json({ ok: true });
+  }
+  throw new ApiError(405, '不支持该操作。');
 }
 
 async function deleteWithAssets(env, user, id, trip) {
@@ -472,6 +533,11 @@ async function handle(request, env) {
   }
 
   if (method === 'POST' && path === '/api/entries') return saveEntry(env, user, await readJson(request));
+  const interaction = /^\/api\/entries\/([^/]+)\/(?:(interactions|reaction)|comments\/([^/]+)(\/audio)?|comments)$/.exec(path);
+  if (interaction) {
+    const [, entryId, action, commentId, audio] = interaction;
+    return interact(request, db, user, entryId, action || 'comments', commentId, audio);
+  }
   if (method === 'DELETE' && path.startsWith('/api/entries/')) {
     return deleteWithAssets(env, user, path.slice('/api/entries/'.length), false);
   }

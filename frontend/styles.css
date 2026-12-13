@@ -686,3 +686,21 @@ dialog textarea { resize: vertical; }
   .header-actions { gap: 3px; }
   .paging button { width: 30px; }
 }
+
+#conversation { margin-top: 24px; border-top: 1px dashed var(--line); font-size: .9rem; }
+#conversation h3 { font: bold 1.24rem var(--display); margin: 18px 0 12px; }
+#conversation small { color: var(--muted); font: .8rem/1.6 var(--ui); }
+#conversation audio { display: block; width: 100%; height: 38px; margin-block: 6px; }
+#reactions, .reply-actions, #replies header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#reactions button { display: flex; align-items: center; gap: 3px; border: 1px solid var(--line); border-radius: 24px; padding: 4px 9px; font-size: 18px; }
+#reactions button:hover, #reactions button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); }
+#replies article { margin-top: 14px; overflow-wrap: anywhere; }
+#replies p { margin: 3px 0; white-space: pre-wrap; }
+#replies button { margin-left: auto; color: var(--muted); font-size: .8rem; }
+#reply-form { margin-top: 16px; }
+#reply-form textarea { display: block; width: 100%; resize: vertical; padding: 10px 12px; font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.reply-actions { margin: 8px 0; }
+.voice-controls { flex: 1 1 148px; min-width: 0; }
+.voice-controls button, #reply-status, .voice-error { color: var(--accent); }
+.voice-controls button { min-height: 34px; padding-inline: 0; }
+#reply-form button:disabled { opacity: .5; cursor: default; }

@@ -76,6 +76,7 @@ function selectPanel(name){
   clearInterval(playback);
   panel=name;
   collection.hidden=false;
+  showConversation(null);
   journalLayout.hidden=true;
   byId(scope).removeAttribute('aria-current');
   byId('discover').setAttribute('aria-current','page');

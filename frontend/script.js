@@ -354,7 +354,7 @@ function showReader() {
   const entry = entryById(selectedId);
   const member = layout.lanes.find(lane => lane.id === entry?.authorId);
   byId('detail-title').textContent = entry?.title ?? '还没有日记';
-  const visibility = scope === 'shared' ? '共享成员可见' : scope === 'received' ? '仅供阅读'
+  const visibility = scope === 'shared' ? '共享成员可见' : scope === 'received' ? '可阅读和留言'
     : entry?.readerIds?.length ? '分享给 ' + state.members.filter(m => entry.readerIds.includes(m.id)).map(m => m.name).join('、') : '仅自己可见';
   byId('detail-meta').textContent = entry ? [member.name, entry.date, visibility].join(' · ') : '';
   byId('detail-mood').textContent = entry ? (moods.get(entry.mood) || '😌') + ' ' + entry.mood : '';
@@ -382,6 +382,7 @@ function showReader() {
   }
   byId('detail-body').replaceChildren(...(!locked && entry?.body ? entry.body.split(/\r?\n/) : []).map(text => element('p', '', text)));
   showExtraPhotos(entry);
+  showConversation(locked ? null : entry);
   const controls = byId('meeting-controls');
   controls.replaceChildren();
   controls.hidden = true;
@@ -1210,7 +1211,7 @@ byId('entry-form').addEventListener('submit', event => {
     if (byId('seal').checked) {
       const key = byId('seal-key').value;
       if (key !== byId('repeat-key').value) throw new Error('两次口令不一致。');
-      if (editing && !editing.sealed && !confirm('加密后将替换原日记并撤回原有分享。请保管好口令，继续吗？')) return;
+      if (editing && !editing.sealed && !confirm('加密后将替换原日记并撤回原有分享。已有心语将隐藏，仍以未加密形式保存。请保管好口令，继续吗？')) return;
       const sealed = await sealJournal({ ...fields, id: editing?.id, photo: editing?.photo,
         mood: editorMood, sticker: editorSticker }, fields.photo, key, state.driveConnected);
       const result = await api('entries', 'POST', sealed);
